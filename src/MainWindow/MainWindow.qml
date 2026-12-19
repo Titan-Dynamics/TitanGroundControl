@@ -10,6 +10,7 @@ import QGroundControl.FactControls
 import QGroundControl.FlyView
 import QGroundControl.FlightMap
 import QGroundControl.PlanView
+import QGroundControl.TitanAnalytics
 import QGroundControl.TitanMap3D
 import QGroundControl.Toolbar
 
@@ -59,6 +60,26 @@ ApplicationWindow {
         onPageChanged:          TitanAnalytics.screen(page, view)
         onViewChanged:          TitanAnalytics.screen(page, view)
         Component.onCompleted:  TitanAnalytics.screen(page, view)
+    }
+
+    // Titan: a flight's summary as the vehicle disarms
+    Connections {
+        target: TitanAnalytics
+
+        function onFlightSummary(title, lines) {
+            flightSummaryDialogFactory.open({ title: title, lines: lines })
+        }
+    }
+
+    QGCPopupDialogFactory {
+        id:                 flightSummaryDialogFactory
+        dialogComponent:    flightSummaryDialogComponent
+    }
+
+    Component {
+        id: flightSummaryDialogComponent
+
+        FlightSummaryDialog { }
     }
 
     QtObject {

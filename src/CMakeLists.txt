@@ -174,7 +174,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE AutoPilotPluginsPX4Module)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Viewer3DModule)
 
 # Titan Ground Control fork modules
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE TitanAdsbModule TitanHudModule TitanLinkStatsModule TitanMap3DModule TitanTelemetryModule TitanUpdaterModule)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE TitanAdsbModule TitanAnalyticsModule TitanHudModule TitanLinkStatsModule TitanMap3DModule TitanTelemetryModule TitanUpdaterModule)
 
 # ============================================================================
 # Compile Definitions

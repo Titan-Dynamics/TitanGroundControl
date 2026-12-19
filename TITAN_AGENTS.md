@@ -49,6 +49,7 @@ rather than in `AGENTS.md` / `CLAUDE.md`, which are upstream files.
 | USB cameras and capture cards on Android through the app's own UVC driver, where Android's camera service does not list them | `src/TitanUsbCamera/` (`UsbCameraDevices.*`, the sources named "USB Camera: <product>"; `TitanUsbCamera.*`, a QML element feeding a VideoOutput's sink; `UvcStream.*`, libuvc on libusb, both built from CPM sources for Android only), `android/src/org/mavlink/qgroundcontrol/TitanUsbCameraManager.java` (USB permission, file descriptors, plugging in and out) and its keep rule in `android/proguard-rules.pro`; hooks in `UVCReceiver.cc`, `VideoSettings.cc`, `VideoManager.cc` and `FlightDisplayViewUVC.qml` |
 | Link Stats under Analyze Tools, after MAVLink Inspector: TitanPlanner's Link Stats (bytes and packets each way, their rates, lost packets, quality, the longest gap between packets, a Link Bandwidth chart) | `src/TitanLinkStats/` (`LinkStats.*`, the statistics in one-second steps; `LinkStatsController.*`, a QML element on the vehicle's link; `LinkStatsPage.qml`), its entry in `analyzePages()` in `src/API/QGCCorePlugin.cc`; tests in `test/TitanLinkStats/` |
 | Anonymous usage statistics in PostHog (US cloud), as TitanPlanner sends them: every screen, firmware uploads, timings, errors and each vehicle's flights, with a switch to turn them off | `src/TitanAnalytics/` (`TitanAnalytics.*`, the PostHog client, a QML singleton with the install's id in INI group `TitanAnalytics`; `FlightTracker.*`, `vehicle_armed` and `vehicle_disarmed` from each `Vehicle`; `FlightRecord.*` and `FlightInfo.*`, TitanPlanner's FlightRecord and FlightInfo), `sendUsageStatistics` in `src/Settings/App.SettingsGroup.json` and `AppSettings.*` with its Usage Statistics group in `src/AppSettings/pages/General.SettingsUI.json`; hooks in `src/QGCApplication.cc` (`start`, the AppLoad timing, `flush` in `shutdown`), `src/MainWindow/MainWindow.qml` (`analyticsScreen`, `appClosing` in `finishCloseProcess`), the `screenSource` of `AnalyzeView.qml`, `VehicleConfigView.qml` and `src/QmlControls/AppSettings.qml`, and `FirmwareUpgradeController.*` (firmware uploads and their timings); tests in `test/TitanAnalytics/` |
+| Flight summary on disarm, as TitanPlanner shows it, with a switch to turn it off | `src/TitanAnalytics/` (`FlightSummary.*`, TitanPlanner's `SummaryTitle` and `SummaryText` as label and value lines; `FlightTracker::_showSummary`, re-emitted as `TitanAnalytics.flightSummary`; `FlightSummaryDialog.qml` in QML module `QGroundControl.TitanAnalytics`), `showFlightSummary` in `src/Settings/FlyView.SettingsGroup.json` and `FlyViewSettings.*`, in the General group of `src/AppSettings/pages/FlyView.SettingsUI.json`; the dialog's `Connections` and `flightSummaryDialogFactory` in `src/MainWindow/MainWindow.qml`; tests in `test/TitanAnalytics/` |
 | Fork defaults | `src/Settings/*.SettingsGroup.json` (audio muted, 10 km guided max altitude, no go-to distance limit, the compass's additional heading indicators, camera controls hidden, Google maps, aspect-ratio dropdown, the Titan HUD over video), indoor palette on mobile in `QGCCorePlugin.cc` |
 | MSVC build flags | `/bigobj` in `CMakeLists.txt`, `/Zc:preprocessor` in `cmake/Toolchain.cmake` |
 
@@ -263,7 +264,14 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
   properties are TitanPlanner's, with the same `vehicle_id` hash, so one autopilot has one id in both apps. The time in
   the air and the distance are counted from the 5 Hz samples as Mission Planner counts them, not from QGroundControl's
   flight timer or trajectory. A log replay is left out, and nothing is sent from the unit tests or the simple boot test
-  (`start` is only called on a normal boot). TitanPlanner's flight summary dialog on disarm is not ported.
+  (`start` is only called on a normal boot).
+- A **flight summary** shows as a vehicle disarms after a flight armed a minute or more and 100 m or farther, as
+  TitanPlanner's `FlightTracking` shows it: its lines are TitanPlanner's `SummaryText`, label beside value, in the app's
+  distance, altitude and speed units, titled Flight, Drive or Dive Summary, with "(Vehicle N)" while more than one
+  vehicle is connected. It comes from the same `FlightRecord` as `vehicle_disarmed`, so it shows whether or not the
+  statistics are sent, but never for a disconnect, the app closing or a log replay. Fly View settings' Show a Flight
+  Summary on Disarm (`showFlightSummary`, on by default) turns it off, as does the dialog's "Don't show again" (the
+  fork's wording, as in the guided action confirmations, for TitanPlanner's ticked "Show me again").
 - The vehicle models are TitanPlanner's STLs decimated to 8000 triangles, kept in Mission Planner's frame
   (millimetres): `Map3DModel` rotates them -90 deg about Z and the model matrix scales to metres, exactly as
   for a custom STL. Regenerate them with `tools/titan/convert_vehicle_models.py` (needs a TitanPlanner checkout,
@@ -368,7 +376,9 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
    dialog, which `RTCMMAVLinkVehicleTest.cc` and `VehicleFirmwareUpdateTest.cc` no longer expect), `FlyViewMap.qml`
    (the `TitanAdsbMapItem` delegate),
    `QGCApplication.cc` (`AdsbIconProvider`, `TitanAnalytics` start, AppLoad timing and flush), `MainWindow.qml`
-   (`analyticsScreen`, `TitanAnalytics.appClosing()` in `finishCloseProcess`), `AnalyzeView.qml`, `VehicleConfigView.qml`
+   (`analyticsScreen`, `TitanAnalytics.appClosing()` in `finishCloseProcess`, the flight summary's `Connections` and
+   `flightSummaryDialogFactory`), `FlyView.SettingsGroup.json`, `FlyViewSettings.*` and `FlyView.SettingsUI.json`
+   (`showFlightSummary`), `AnalyzeView.qml`, `VehicleConfigView.qml`
    and `QmlControls/AppSettings.qml` (`screenSource`), `FirmwareUpgradeController.*` (`analyticsFirmwareName`, the
    download and flash timers), `App.SettingsGroup.json`, `AppSettings.*` and `General.SettingsUI.json`
    (`sendUsageStatistics`), `FlightTracker.cc` against the `Vehicle`, `MultiVehicleManager`, battery, GPS and vibration

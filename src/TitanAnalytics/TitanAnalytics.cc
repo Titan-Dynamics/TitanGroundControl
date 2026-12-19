@@ -157,6 +157,7 @@ void TitanAnalytics::start()
     s_handlerInstalled = true;
 
     _flights = new FlightTracker(this);
+    (void) connect(_flights, &FlightTracker::summaryReady, this, &TitanAnalytics::flightSummary);
 }
 
 bool TitanAnalytics::_enabled() const

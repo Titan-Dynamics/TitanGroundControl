@@ -1,14 +1,18 @@
 #include "TitanAnalyticsTest.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTimeZone>
 
 #include "FlightInfo.h"
 #include "FlightRecord.h"
+#include "FlightSummary.h"
 #include "TitanAnalytics.h"
 
 namespace {
@@ -86,6 +90,17 @@ bool near(const QJsonObject& properties, const char* name, double expected, doub
 {
     const QJsonValue value = properties.value(QLatin1String(name));
     return value.isDouble() && (std::abs(value.toDouble() - expected) <= tolerance);
+}
+
+/// The summary's lines as TitanPlanner's text has them, "Distance: 3.77 km"
+QStringList summaryText(const FlightRecord& record, VehicleKind kind, const FlightSummary::Units& units)
+{
+    QStringList text;
+    for (const FlightSummary::Line& line :
+         FlightSummary::lines(record.summary(QStringLiteral("disarmed")), kind, units)) {
+        text.append(line.label + QStringLiteral(": ") + line.value);
+    }
+    return text;
 }
 
 QStringList strings(const QJsonValue& value)
@@ -450,6 +465,70 @@ void TitanAnalyticsTest::_timesAreInTheirUnits()
     QCOMPARE(FlightInfo::duration(3600), QStringLiteral("1 hr"));
     QCOMPARE(FlightInfo::duration(3723), QStringLiteral("1 hr 2 min 3 sec"));
     QCOMPARE(FlightInfo::duration(-5), QStringLiteral("0 sec"));
+}
+
+void TitanAnalyticsTest::_theSummaryReadsInTheDisplaysUnits()
+{
+    const QLocale previous;
+    const auto restore = qScopeGuard([previous]() { QLocale::setDefault(previous); });
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+
+    FlightRecord record = fly(VehicleKind::Copter, 754);
+    record.addMessage(MAV_SEVERITY_CRITICAL, QStringLiteral("Battery 1 is low 14.10V used 2210 mAh"));
+    QStringList lines = summaryText(record, VehicleKind::Copter, FlightSummary::Units());
+    const QString all = lines.join(QLatin1Char('|'));
+
+    QVERIFY2(lines.contains(QStringLiteral("Time armed: 12 min 34 sec")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Time in the air: 12 min 34 sec")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Distance: 3.77 km")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Farthest from home: 3.77 km")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Highest: 20 m above home")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Top speed: 5.0 m/s, average 5.0 m/s")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Battery: 16.80 V to 16.00 V, lowest 16.00 V")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Modes: Loiter")), qPrintable(all));
+    QVERIFY2(lines.contains(QStringLiteral("Alerts: battery failsafe")), qPrintable(all));
+    QVERIFY2(
+        std::any_of(lines.cbegin(), lines.cend(),
+                    [](const QString& line) { return line.startsWith(QStringLiteral("Battery used: 4,189 mAh, ")); }),
+        qPrintable(all));
+
+    FlightSummary::Units imperial;
+    imperial.distance = 3.28084;
+    imperial.altitude = 3.28084;
+    imperial.speed = 2.23694;
+    imperial.distanceName = QStringLiteral("ft");
+    imperial.altitudeName = QStringLiteral("ft");
+    imperial.speedName = QStringLiteral("mph");
+    lines = summaryText(record, VehicleKind::Copter, imperial);
+    QVERIFY(lines.contains(QStringLiteral("Distance: 2.34 mi")));
+    QVERIFY(lines.contains(QStringLiteral("Highest: 66 ft above home")));
+    QVERIFY(lines.contains(QStringLiteral("Top speed: 11.2 mph, average 11.2 mph")));
+
+    lines = summaryText(fly(VehicleKind::Rover, 90), VehicleKind::Rover, FlightSummary::Units());
+    QVERIFY2(lines.contains(QStringLiteral("Time under way: 1 min 30 sec")), qPrintable(lines.join(QLatin1Char('|'))));
+
+    QCOMPARE(FlightSummary::title(VehicleKind::VTOL), QStringLiteral("Flight Summary"));
+    QCOMPARE(FlightSummary::title(VehicleKind::Boat), QStringLiteral("Drive Summary"));
+    QCOMPARE(FlightSummary::title(VehicleKind::Sub), QStringLiteral("Dive Summary"));
+
+    QCOMPARE(FlightSummary::alertName(QStringLiteral("gps_glitch")), QStringLiteral("GPS glitch"));
+    QCOMPARE(FlightSummary::alertName(QStringLiteral("ekf_lane_switch")), QStringLiteral("EKF lane switch"));
+    QCOMPARE(FlightSummary::alertName(QStringLiteral("gcs_failsafe")), QStringLiteral("GCS failsafe"));
+}
+
+void TitanAnalyticsTest::_aSummaryAfterAMinuteAnd100Meters()
+{
+    const auto summary = [](double armedSeconds, double meters) {
+        return QJsonObject{{QStringLiteral("armed_time_s"), armedSeconds}, {QStringLiteral("distance_m"), meters}};
+    };
+
+    QVERIFY(FlightSummary::worthShowing(summary(60, 100)));
+    QVERIFY(FlightSummary::worthShowing(summary(754, 3770)));
+    QVERIFY(!FlightSummary::worthShowing(summary(59.9, 3770)));
+    QVERIFY(!FlightSummary::worthShowing(summary(754, 99)));
+    QVERIFY(!FlightSummary::worthShowing(QJsonObject{{QStringLiteral("armed_time_s"), 754}}));
+    QVERIFY(FlightSummary::worthShowing(fly(VehicleKind::Copter, 61).summary(QStringLiteral("disarmed"))));
+    QVERIFY(!FlightSummary::worthShowing(fly(VehicleKind::Copter, 30).summary(QStringLiteral("disarmed"))));
 }
 
 void TitanAnalyticsTest::_screensAreNamedByTheirFile()

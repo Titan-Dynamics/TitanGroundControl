@@ -7,6 +7,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+#include <QtCore/QVariantList>
 #include <QtQmlIntegration/QtQmlIntegration>
 
 class Fact;
@@ -69,6 +70,11 @@ public:
     /// PostHog's batch request: each event with the install's id, its time, and person-less properties
     static QByteArray batchBody(const QList<Event>& batch, const QString& distinctId, const QJsonObject& common,
                                 const QDateTime& sentAt);
+
+signals:
+    /// A flight's summary to show the user as it disarms (FlightTracker::summaryReady), whether or not the statistics
+    /// are sent: its title and lines, each a map of its label and value
+    void flightSummary(const QString& title, const QVariantList& lines);
 
 private:
     /// Private, so that QML takes the app's instance from create() rather than constructing one of its own

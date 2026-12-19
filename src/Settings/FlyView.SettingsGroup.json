@@ -86,6 +86,14 @@
             "keywords": "camera control"
         },
         {
+            "name": "showFlightSummary",
+            "shortDesc": "After a flight of a minute and 100 m or more, show how it went as the vehicle disarms: its times, distances, speeds, battery, modes and alerts.",
+            "type": "bool",
+            "default": true,
+            "label": "Show a Flight Summary on Disarm",
+            "keywords": "flight summary,summary,disarm,statistics,battery,distance"
+        },
+        {
             "name": "toolDrawerFullWidth",
             "shortDesc": "Persist expanded state of the tool drawer panel.",
             "type": "bool",

@@ -27,6 +27,7 @@ public:
     DEFINE_SETTINGFACT(keepMapCenteredOnVehicle)
     DEFINE_SETTINGFACT(showCameraControls)
     DEFINE_SETTINGFACT(showSimpleCameraControl)
+    DEFINE_SETTINGFACT(showFlightSummary)
     DEFINE_SETTINGFACT(showAIChatWidget)
     DEFINE_SETTINGFACT(showObstacleDistanceOverlay)
     DEFINE_SETTINGFACT(updateHomePosition)

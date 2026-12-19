@@ -6,7 +6,10 @@
 #include <QtPositioning/QGeoCoordinate>
 
 #include "BatteryFactGroupListModel.h"
+#include "FactMetaData.h"
 #include "FirmwarePlugin.h"
+#include "FlightSummary.h"
+#include "FlyViewSettings.h"
 #include "JoystickManager.h"
 #include "LinkConfiguration.h"
 #include "LinkInterface.h"
@@ -16,6 +19,7 @@
 #include "QGCLoggingCategory.h"
 #include "QmlObjectListModel.h"
 #include "RallyPointManager.h"
+#include "SettingsManager.h"
 #include "TitanAnalytics.h"
 #include "Vehicle.h"
 #include "VehicleGPSFactGroup.h"
@@ -338,6 +342,38 @@ void FlightTracker::_end(Tracked& tracked, const QString& reason)
     }
     properties[QStringLiteral("flight_id")] = flight->id();
     TitanAnalytics::instance()->capture(QStringLiteral("vehicle_disarmed"), properties);
+
+    if ((reason == QLatin1String("disarmed")) && FlightSummary::worthShowing(summary)) {
+        _showSummary(tracked, flight->kind(), summary);
+    }
+}
+
+void FlightTracker::_showSummary(const Tracked& tracked, VehicleKind kind, const QJsonObject& summary)
+{
+    Fact* const show = SettingsManager::instance()->flyViewSettings()->showFlightSummary();
+    if (!show || !show->rawValue().toBool()) {
+        return;
+    }
+
+    // In the display's units
+    FlightSummary::Units units;
+    units.distance = FactMetaData::metersToAppSettingsHorizontalDistanceUnits(1.0).toDouble();
+    units.altitude = FactMetaData::metersToAppSettingsVerticalDistanceUnits(1.0).toDouble();
+    units.speed = FactMetaData::metersSecondToAppSettingsSpeedUnits(1.0).toDouble();
+    units.distanceName = FactMetaData::appSettingsHorizontalDistanceUnitsString();
+    units.altitudeName = FactMetaData::appSettingsVerticalDistanceUnitsString();
+    units.speedName = FactMetaData::appSettingsSpeedUnitsString();
+
+    QVariantList lines;
+    for (const FlightSummary::Line& line : FlightSummary::lines(summary, kind, units)) {
+        lines.append(QVariantMap{{QStringLiteral("label"), line.label}, {QStringLiteral("value"), line.value}});
+    }
+
+    QString title = FlightSummary::title(kind);
+    if (_vehiclesConnected() > 1) {
+        title = tr("%1 (Vehicle %2)").arg(title).arg(tracked.vehicle->id());
+    }
+    emit summaryReady(title, lines);
 }
 
 FlightSample FlightTracker::_sample(const Tracked& tracked, bool linkOk) const

@@ -41,6 +41,7 @@ Set it up under **Application Settings → Titan AI** (Claude API key required; 
 - **Guided action confirmations** in a centered popup, with **Don't show again**.
 - **Richer battery tooltip**, smooth **mouse-wheel zoom** anchored at the cursor, a **frosted-glass** toolbar, and camera controls hidden until you turn them on.
 - **Swarms connect quietly**: no dialog to dismiss for each vehicle after the first.
+- **Flight summary on disarm**, as in TitanPlanner: after a flight of a minute and 100 m or more, its times, distances, highest point, speeds, battery used, modes and alerts, in your units. Turn it off from the dialog or **Fly View settings → Show a Flight Summary on Disarm**.
 
 ### Video
 
