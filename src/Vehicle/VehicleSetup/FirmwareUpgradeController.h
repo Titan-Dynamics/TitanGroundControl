@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -245,6 +246,10 @@ private:
     FirmwareBuildType_t             _selectedFirmwareBuildType;
 
     FirmwareImage*                  _image;
+
+    // Titan: how long the download and the flashing took, for the usage statistics
+    QElapsedTimer _downloadTimer;
+    QElapsedTimer _flashTimer;
 
     QString _px4StableVersion;  // Version strange for latest PX4 stable
     QString _px4BetaVersion;    // Version strange for latest PX4 beta

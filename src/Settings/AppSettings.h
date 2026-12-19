@@ -56,6 +56,7 @@ public:
     DEFINE_SETTINGFACT(lastNotifiedStableVersion)
     DEFINE_SETTINGFACT(favoriteParameters)
     DEFINE_SETTINGFACT(showAppLogTimestampAsElapsedTime)
+    DEFINE_SETTINGFACT(sendUsageStatistics)
 
     // QSettings key for clearSettingsNextBoot. Accessed directly by QGCApplication
     // at startup before SettingsManager is initialized.

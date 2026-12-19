@@ -17,6 +17,9 @@ Rectangle {
     property var  _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     property var  _currentPage:   null
     property var  _currentItem:   null
+
+    // Titan: the page shown, for the usage statistics (MainWindow's analyticsScreen)
+    readonly property string screenSource: _currentPage ? _currentPage.url.toString() : ""
     // Destroy the in-panel page item while panelContainer is still alive, before the
     // loader clears the source and tears down this component.
     Component.onDestruction: mainWindow.destroyInPanelAnalyzePage()

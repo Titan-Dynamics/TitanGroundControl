@@ -75,6 +75,7 @@ add_subdirectory(Viewer3D)
 
 # Titan Ground Control fork modules
 add_subdirectory(TitanAdsb)
+add_subdirectory(TitanAnalytics)
 add_subdirectory(TitanHud)
 add_subdirectory(TitanLinkStats)
 add_subdirectory(TitanMap3D)

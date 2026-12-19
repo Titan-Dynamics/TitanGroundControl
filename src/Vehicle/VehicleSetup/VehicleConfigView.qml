@@ -41,6 +41,11 @@ Rectangle {
     property string _searchQuery:            ""
     property real   _fullListWidth:          0      // Button column width with no search active
 
+    // Titan: the page shown, for the usage statistics (MainWindow's analyticsScreen). The summary is a component,
+    // not a page, until the vehicle's parameters are in.
+    readonly property string screenSource: panelLoader.source.toString() !== "" ? panelLoader.source.toString()
+                                                                               : (_selectedSpecial === "summary" ? "VehicleSummary" : "")
+
     Binding on _fullListWidth {
         when: vehicleConfigView._searchQuery.trim() === ""
         value: buttonColumn.implicitWidth

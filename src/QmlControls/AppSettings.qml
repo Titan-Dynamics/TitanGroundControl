@@ -25,6 +25,9 @@ Rectangle {
     property string _searchQuery: ""
     property real   _fullListWidth: 0   // Button column width with no search active
 
+    // Titan: the page shown, for the usage statistics (MainWindow's analyticsScreen)
+    readonly property string screenSource: rightPanel.source.toString()
+
     Binding on _fullListWidth {
         when: settingsView._searchQuery.trim() === ""
         value: buttonColumn.implicitWidth

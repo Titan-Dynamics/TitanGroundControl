@@ -216,6 +216,7 @@ DECLARE_SETTINGSFACT(AppSettings, firstRunPromptIdsShown)
 DECLARE_SETTINGSFACT(AppSettings, lastNotifiedStableVersion)
 DECLARE_SETTINGSFACT(AppSettings, favoriteParameters)
 DECLARE_SETTINGSFACT(AppSettings, showAppLogTimestampAsElapsedTime)
+DECLARE_SETTINGSFACT(AppSettings, sendUsageStatistics)
 
 DECLARE_SETTINGSFACT_NO_FUNC(AppSettings, indoorPalette)
 {

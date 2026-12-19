@@ -10,6 +10,7 @@ import QGroundControl.FactControls
 import QGroundControl.FlyView
 import QGroundControl.FlightMap
 import QGroundControl.PlanView
+import QGroundControl.TitanMap3D
 import QGroundControl.Toolbar
 
 /// @brief Native QML top level window
@@ -36,6 +37,28 @@ ApplicationWindow {
     /// Saves main window position and size and re-opens it in the same position and size next time
     MainWindowSavedState {
         window: mainWindow
+    }
+
+    // Titan: the screen shown, for the usage statistics: the tool drawer's page (its screenSource), else the Fly
+    // View, its 3D map or the Plan View
+    QtObject {
+        id: analyticsScreen
+
+        readonly property string view: toolDrawer.visible ? toolDrawer.toolSource.toString()
+                                                           : (planView.visible ? "PlanView" : "FlyView")
+        readonly property string page: {
+            if (toolDrawer.visible) {
+                const item = toolDrawerLoader.item
+                const source = (item && item.screenSource) ? item.screenSource : ""
+                return source !== "" ? source : view
+            }
+            return planView.visible ? "PlanView" : (Map3DState.shown ? "Map3DView" : "FlyView")
+        }
+
+        // A Loader changes its source after its item, so the view can follow the page: either reports both
+        onPageChanged:          TitanAnalytics.screen(page, view)
+        onViewChanged:          TitanAnalytics.screen(page, view)
+        Component.onCompleted:  TitanAnalytics.screen(page, view)
     }
 
     QtObject {
@@ -217,6 +240,8 @@ ApplicationWindow {
         // For some reason on the Qml side Qt doesn't automatically disconnect a signal when an object is destroyed.
         // So we have to do it ourselves otherwise the signal flows through on app shutdown to an object which no longer exists.
         firstRunPromptManager.clearNextPromptSignal()
+        // Titan: the flights going on end as app_closed, before their links close
+        TitanAnalytics.appClosing()
         QGroundControl.linkManager.shutdown()
         QGroundControl.videoManager.stopVideo();
         mainWindow.close()

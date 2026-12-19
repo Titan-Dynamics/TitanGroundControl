@@ -76,6 +76,7 @@ Set it up under **Application Settings → Titan AI** (Claude API key required; 
 - **Split view**: Settings and Vehicle Configuration open beside the map, which stays usable, or at full width, as you last left them.
 - **Polished settings, vehicle configuration and parameter pages** that fit the half-width panel.
 - **Updates** under **Application Settings → Help**, from the stable releases or the development builds, beside links to the source code and releases.
+- **Anonymous usage statistics**, as TitanPlanner sends them: the screens opened, firmware uploads, errors, and each flight's vehicle, firmware, battery, GPS and link, with its times, distances, heights and speeds. They contain no location and nothing that identifies you; turn them off under **Application Settings → General → Usage Statistics**.
 
 ### Theming and defaults
 

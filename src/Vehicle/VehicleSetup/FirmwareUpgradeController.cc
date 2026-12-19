@@ -17,10 +17,22 @@
 #include <QtCore/QDir>
 
 QGC_LOGGING_CATEGORY(FirmwareUpgradeControllerLog, "Vehicle.VehicleSetup.FirmwareUpgradeController")
-#include <QtCore/QStandardPaths>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
-#include <QtCore/QJsonArray>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QUrl>
+
+#include "TitanAnalytics.h"
+
+// Titan: the firmware as the usage statistics name it, a download's path on its server and never a local file's
+static QString analyticsFirmwareName(const QString& firmwareFilename)
+{
+    if (!firmwareFilename.startsWith(QStringLiteral("http"), Qt::CaseInsensitive)) {
+        return QStringLiteral("custom");
+    }
+    return QUrl(firmwareFilename).path().mid(1);
+}
 
 struct FirmwareToUrlElement_t {
     FirmwareUpgradeController::AutoPilotStackType_t     stackType;
@@ -391,6 +403,7 @@ void FirmwareUpgradeController::_downloadFirmware(void)
     Q_ASSERT(!_firmwareFilename.isEmpty());
 
     _flashCancelled = false;
+    _downloadTimer.start();
 
     const bool isRemote = _firmwareFilename.startsWith(QStringLiteral("http"), Qt::CaseInsensitive);
     if (isRemote) {
@@ -435,6 +448,8 @@ void FirmwareUpgradeController::_firmwareDownloadComplete(bool success, const QS
         const bool isRemote = _firmwareFilename.startsWith(QStringLiteral("http"), Qt::CaseInsensitive);
         if (isRemote) {
             _appendStatusLog(tr("Download complete"));
+            TitanAnalytics::instance()->timing(QStringLiteral("Firmware Download"), _boardTypeName,
+                                               _downloadTimer.elapsed(), analyticsFirmwareName(_firmwareFilename));
         }
 
         FirmwareImage* image = new FirmwareImage(this);
@@ -458,6 +473,7 @@ void FirmwareUpgradeController::_firmwareDownloadComplete(bool success, const QS
             return;
         }
 
+        _flashTimer.start();
         _threadController->flash(image);
     } else if (!errorMsg.isEmpty()) {
         _errorCancel(errorMsg);
@@ -487,6 +503,12 @@ void FirmwareUpgradeController::_flashComplete(void)
     _image = nullptr;
 
     _appendStatusLog(tr("Upgrade complete"), true);
+
+    const QString firmware = analyticsFirmwareName(_firmwareFilename);
+    TitanAnalytics::instance()->firmwareUpload(firmware, _boardTypeName);
+    TitanAnalytics::instance()->timing(QStringLiteral("Firmware Upload"), _boardTypeName, _flashTimer.elapsed(),
+                                       firmware);
+
     emit flashComplete();
     LinkManager::instance()->setConnectionsAllowed();
 }

@@ -396,6 +396,15 @@
             "default": true,
             "label": "Elapsed Timestamps",
             "keywords": "log,time,elapsed,timestamp,console"
+        },
+        {
+            "name": "sendUsageStatistics",
+            "shortDesc": "Send anonymous usage statistics to Titan Dynamics",
+            "longDesc": "Sends Titan Dynamics anonymous statistics through PostHog: the screens opened, firmware uploads, errors and each flight's vehicle, battery, GPS, link, times, distances, heights and speeds. They contain no location and nothing that identifies you.",
+            "type": "bool",
+            "default": true,
+            "label": "Send anonymous usage statistics",
+            "keywords": "analytics,statistics,usage,telemetry,privacy,posthog"
         }
     ]
 }

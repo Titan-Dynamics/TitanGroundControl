@@ -94,6 +94,17 @@
                     "control": "combobox"
                 }
             ]
+        },
+        {
+            "comment": "Titan's anonymous usage statistics in PostHog (src/TitanAnalytics)",
+            "heading": "Usage Statistics",
+            "headingDescription": "qsTr(\"The screens opened, firmware uploads, errors and how each flight went, sent to Titan Dynamics without a location or anything that identifies you\")",
+            "keywords": ["analytics", "statistics", "usage", "privacy", "posthog", "anonymous"],
+            "controls": [
+                {
+                    "setting": "appSettings.sendUsageStatistics"
+                }
+            ]
         }
     ]
 }

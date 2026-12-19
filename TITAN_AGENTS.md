@@ -48,6 +48,7 @@ rather than in `AGENTS.md` / `CLAUDE.md`, which are upstream files.
 | Video sources listed again when a camera is plugged in or out, and a Refresh button by the source | `refreshVideoSources` and `QMediaDevices::videoInputsChanged` in `src/Settings/VideoSettings.*`, `src/QmlControls/VideoSourceSelector.qml` (the source dropdown and Refresh), used as a component control in `src/AppSettings/pages/Video.SettingsUI.json` |
 | USB cameras and capture cards on Android through the app's own UVC driver, where Android's camera service does not list them | `src/TitanUsbCamera/` (`UsbCameraDevices.*`, the sources named "USB Camera: <product>"; `TitanUsbCamera.*`, a QML element feeding a VideoOutput's sink; `UvcStream.*`, libuvc on libusb, both built from CPM sources for Android only), `android/src/org/mavlink/qgroundcontrol/TitanUsbCameraManager.java` (USB permission, file descriptors, plugging in and out) and its keep rule in `android/proguard-rules.pro`; hooks in `UVCReceiver.cc`, `VideoSettings.cc`, `VideoManager.cc` and `FlightDisplayViewUVC.qml` |
 | Link Stats under Analyze Tools, after MAVLink Inspector: TitanPlanner's Link Stats (bytes and packets each way, their rates, lost packets, quality, the longest gap between packets, a Link Bandwidth chart) | `src/TitanLinkStats/` (`LinkStats.*`, the statistics in one-second steps; `LinkStatsController.*`, a QML element on the vehicle's link; `LinkStatsPage.qml`), its entry in `analyzePages()` in `src/API/QGCCorePlugin.cc`; tests in `test/TitanLinkStats/` |
+| Anonymous usage statistics in PostHog (US cloud), as TitanPlanner sends them: every screen, firmware uploads, timings, errors and each vehicle's flights, with a switch to turn them off | `src/TitanAnalytics/` (`TitanAnalytics.*`, the PostHog client, a QML singleton with the install's id in INI group `TitanAnalytics`; `FlightTracker.*`, `vehicle_armed` and `vehicle_disarmed` from each `Vehicle`; `FlightRecord.*` and `FlightInfo.*`, TitanPlanner's FlightRecord and FlightInfo), `sendUsageStatistics` in `src/Settings/App.SettingsGroup.json` and `AppSettings.*` with its Usage Statistics group in `src/AppSettings/pages/General.SettingsUI.json`; hooks in `src/QGCApplication.cc` (`start`, the AppLoad timing, `flush` in `shutdown`), `src/MainWindow/MainWindow.qml` (`analyticsScreen`, `appClosing` in `finishCloseProcess`), the `screenSource` of `AnalyzeView.qml`, `VehicleConfigView.qml` and `src/QmlControls/AppSettings.qml`, and `FirmwareUpgradeController.*` (firmware uploads and their timings); tests in `test/TitanAnalytics/` |
 | Fork defaults | `src/Settings/*.SettingsGroup.json` (audio muted, 10 km guided max altitude, no go-to distance limit, the compass's additional heading indicators, camera controls hidden, Google maps, aspect-ratio dropdown, the Titan HUD over video), indoor palette on mobile in `QGCCorePlugin.cc` |
 | MSVC build flags | `/bigobj` in `CMakeLists.txt`, `/Zc:preprocessor` in `cmake/Toolchain.cmake` |
 
@@ -250,6 +251,19 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
   vehicle's primary link, or the first link while no vehicle is connected, and starts afresh when that link
   changes. The chart is the MAVLink Inspector's Qt Graphs `GraphsView` and styling, not a new widget.
   TitanPlanner's MAVLink 2 and signing switches were left out at the user's request.
+- **Usage statistics** go to Titan Dynamics' PostHog project on the US cloud (`https://us.i.posthog.com/batch/`, the
+  project token in `TitanAnalytics.cc`), on by default and off with General → Usage Statistics (`sendUsageStatistics`),
+  as TitanPlanner's `Tracking` and `FlightTracking` send them: person-less events (`$process_person_profile` false) under
+  a random install id, batched two seconds after the first and dropped on failure, the last ones given a second at exit,
+  in sessions that end after 30 minutes idle or a day. Events: `$screen` (the page's QML file name, reported once shown
+  for half a second, with the drawer or view it is in), `timing` (AppLoad, firmware download and flashing),
+  `firmware_upload` (a download's path on its server, or `custom` for a local file, and the board), `$exception` (each
+  distinct critical log message or QML JavaScript error once a run, 50 at most, without paths, IP addresses or the user
+  name; the app's own `qrc:` URLs stay), and `vehicle_armed` / `vehicle_disarmed` linked by `flight_id`, whose
+  properties are TitanPlanner's, with the same `vehicle_id` hash, so one autopilot has one id in both apps. The time in
+  the air and the distance are counted from the 5 Hz samples as Mission Planner counts them, not from QGroundControl's
+  flight timer or trajectory. A log replay is left out, and nothing is sent from the unit tests or the simple boot test
+  (`start` is only called on a normal boot). TitanPlanner's flight summary dialog on disarm is not ported.
 - The vehicle models are TitanPlanner's STLs decimated to 8000 triangles, kept in Mission Planner's frame
   (millimetres): `Map3DModel` rotates them -90 deg about Z and the model matrix scales to metres, exactly as
   for a custom STL. Regenerate them with `tools/titan/convert_vehicle_models.py` (needs a TitanPlanner checkout,
@@ -300,6 +314,10 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
   app's QML module; the fork's QML modules (`TitanHudModule`, `TitanMap3DModule`) are QML-only and use
   `NO_PLUGIN`. A static QML module with C++ types and `NO_PLUGIN` loses its type registrations at link time
   ("X is not a type" at runtime).
+- A `QML_SINGLETON` that C++ also reaches through `instance()` needs a private constructor beside its
+  `static create(QQmlEngine*, QJSEngine*)`: given a public default constructor, QML builds a second instance of its own
+  instead of calling `create()`, with no warning (`TitanAnalytics` lost every screen event to one that was never
+  started).
 - `qt_add_shaders` on the app target from a subdirectory needs absolute paths plus `BASE`; relative paths
   resolve against the top-level directory at finalization.
 - MSVC builds only warn at `/W2`, but CI builds Linux, macOS and Android with `-Wall -Wextra -Wshadow` and warnings
@@ -349,7 +367,12 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
    `Vehicle.cc` (COLLISION routed to `ADSBVehicleManager`), `MultiVehicleManager.cc` (no "Connected to Vehicle"
    dialog, which `RTCMMAVLinkVehicleTest.cc` and `VehicleFirmwareUpdateTest.cc` no longer expect), `FlyViewMap.qml`
    (the `TitanAdsbMapItem` delegate),
-   `QGCApplication.cc` (`AdsbIconProvider`), `deploy/linux/AppRun` (`TitanGroundControl` first among the binary
+   `QGCApplication.cc` (`AdsbIconProvider`, `TitanAnalytics` start, AppLoad timing and flush), `MainWindow.qml`
+   (`analyticsScreen`, `TitanAnalytics.appClosing()` in `finishCloseProcess`), `AnalyzeView.qml`, `VehicleConfigView.qml`
+   and `QmlControls/AppSettings.qml` (`screenSource`), `FirmwareUpgradeController.*` (`analyticsFirmwareName`, the
+   download and flash timers), `App.SettingsGroup.json`, `AppSettings.*` and `General.SettingsUI.json`
+   (`sendUsageStatistics`), `FlightTracker.cc` against the `Vehicle`, `MultiVehicleManager`, battery, GPS and vibration
+   fact group APIs it reads, `deploy/linux/AppRun` (`TitanGroundControl` first among the binary
    names), `QGCCorePlugin.cc` (the Link Stats entry in `analyzePages()`), `SettingsPage.qml` (no wider than the
    view), `FlightMap.qml` (the
    smooth wheel zoom), `BatteryFactGroupListModel.*` and `BatteryFact.json` (`mahPerKm`, `whPerKm`),
