@@ -82,7 +82,7 @@ Set it up under **Application Settings → Titan AI** (Claude API key required; 
 ### Theming and defaults
 
 - **Orange accent theme** and Titan Dynamics branding.
-- **Defaults**: Google hybrid maps, the compass's extra heading indicators, the HUD over the video, a ready-made telemetry panel, camera controls hidden, guided altitude up to 10 km with no go-to distance limit, audio muted on first run, and the indoor theme on mobile.
+- **Defaults**: Google hybrid maps, the compass's extra heading indicators, the HUD over the video, a ready-made telemetry panel, camera controls hidden, guided altitude up to 10 km with no go-to distance limit, audio muted on first run, ArduPilot telemetry streams at 2 to 4 Hz, and the indoor theme on mobile.
 
 ---
 
