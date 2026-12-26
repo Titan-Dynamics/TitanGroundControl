@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QFile>
@@ -60,6 +61,21 @@ constexpr int kLineUniformSize = 64 + 16;
 constexpr int kModelUniformSize = 64 + 64 + 16 + 16;
 constexpr int kCloudUniformSize = 64 + 9 * 16;
 constexpr int kQuadUniformSize = 64;
+constexpr int kFenceUniformSize = 64;
+/// TitanPlanner's fence walls: from this far under the lowest ground along each, to twice the vehicle's height over
+/// it or this, whichever is more, half as strong this share of the way up; the ground sampled this often along a side,
+/// at most this many times
+constexpr double kFenceUnder = 5;
+constexpr double kFenceLeastHeight = 200;
+constexpr double kFenceMiddle = 0.3;
+constexpr double kFenceSpacing = 30;
+constexpr int kFenceMaxSteps = 200;
+constexpr float kFenceColor[3] = {0.92f, 0.16f, 0.16f};
+constexpr float kFenceFootAlpha = 0.6f;
+constexpr float kFenceMiddleAlpha = 0.28f;
+constexpr int kFenceFloatsPerVertex = 7;
+/// A rally point's size against the waypoints' marker size, as in TitanPlanner
+constexpr double kRallySize = 0.55;
 constexpr int kSkyUniformSize = 32;
 
 /// How far terrain is drawn: a little past the horizon for the camera's height, between 30 and 150 km.
@@ -127,6 +143,39 @@ QImage labelImage(const QString& label, const QSize& size, int fontPixels, qreal
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(path);
     painter.fillPath(path, Qt::white);
+    painter.end();
+    return image.convertToFormat(QImage::Format_RGBA8888);
+}
+
+/// TitanPlanner's rally point: a purple disc ringed in white, on a soft shadow, with a white R centred by its own
+/// outline, at four times the 2D map's size
+QImage rallyImage()
+{
+    constexpr int kScale = 4;
+    constexpr qreal kAcross = 30 * kScale;
+    constexpr qreal kRadius = 11 * kScale;
+    QImage image(QSize(static_cast<int>(kAcross), static_cast<int>(kAcross)), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QPointF middle(kAcross / 2, kAcross / 2);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 60));
+    painter.drawEllipse(middle, kRadius + 2 * kScale, kRadius + 2 * kScale);
+    painter.setBrush(QColor(156, 39, 176));
+    painter.drawEllipse(middle, kRadius, kRadius);
+    painter.setPen(QPen(Qt::white, 2 * kScale));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(middle, kRadius, kRadius);
+    QFont font;
+    font.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Arial")});
+    font.setBold(true);
+    font.setPixelSize(11 * kScale);
+    QPainterPath letter;
+    letter.addText(0, 0, font, QStringLiteral("R"));
+    const QRectF bounds = letter.boundingRect();
+    letter.translate(middle.x() - bounds.center().x(), middle.y() - bounds.center().y());
+    painter.fillPath(letter, Qt::white);
     painter.end();
     return image.convertToFormat(QImage::Format_RGBA8888);
 }
@@ -203,6 +252,7 @@ void Map3DRenderer::_releasePipelines()
     _ghostDepthPipeline.reset();
     _ghostPipeline.reset();
     _cloudPipeline.reset();
+    _fencePipeline.reset();
 }
 
 QRhiGraphicsPipeline* Map3DRenderer::_pipeline(const QString& vertex, const QString& fragment,
@@ -324,6 +374,14 @@ void Map3DRenderer::_createPipelines()
     cloudLayout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}});
     _cloudPipeline.reset(_pipeline(QStringLiteral("cloud.vert"), QStringLiteral("cloud.frag"), cloudLayout,
                                    _textureLayout.get(), QRhiGraphicsPipeline::TriangleStrip, true, false, true));
+
+    // The fence's walls are seen through each other, and what is behind them through them
+    QRhiVertexInputLayout fenceLayout;
+    fenceLayout.setBindings({{kFenceFloatsPerVertex * sizeof(float)}});
+    fenceLayout.setAttributes(
+        {{0, 0, QRhiVertexInputAttribute::Float3, 0}, {0, 1, QRhiVertexInputAttribute::Float4, 3 * sizeof(float)}});
+    _fencePipeline.reset(_pipeline(QStringLiteral("wall.vert"), QStringLiteral("color.frag"), fenceLayout,
+                                   _uniformLayout.get(), QRhiGraphicsPipeline::Triangles, true, false, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +416,7 @@ void Map3DRenderer::render(QRhiCommandBuffer* cb)
     const QSize size = target->pixelSize();
     const QColor horizon = _input.skyHorizon;
     _output.adsb.clear();
+    _output.points.clear();
     _output.markersDrawn = 0;
 
     if (!_loader || !_terrainPipeline || !_prepareView(now)) {
@@ -451,6 +510,7 @@ void Map3DRenderer::render(QRhiCommandBuffer* cb)
     _adsbLines.lines.clear();
     _buildAdsb(terrainClip * _view, size);
     _prepareLines(_adsbLines, terrainClip * _view, size, rub);
+    _buildFence(terrainClip * _view, rub);
 
     // ---- Clouds: after the terrain (which hides them behind hills), highest layer first
     for (int& drawn : _cloudLayersDrawn) {
@@ -568,6 +628,16 @@ void Map3DRenderer::render(QRhiCommandBuffer* cb)
     }
 
     _drawLines(cb, _adsbLines, _linePipeline.get(), terrainViewport);
+
+    // The fence's exclusions, hidden behind hills, over the traffic behind them
+    if (!_fenceVertexData.empty() && _fenceVertices) {
+        cb->setGraphicsPipeline(_fencePipeline.get());
+        cb->setViewport(terrainViewport);
+        cb->setShaderResources(_fenceBindings.get());
+        const QRhiCommandBuffer::VertexInput fenceInput(_fenceVertices.get(), 0);
+        cb->setVertexInput(0, 1, &fenceInput);
+        cb->draw(static_cast<quint32>(_fenceVertexData.size() / kFenceFloatsPerVertex));
+    }
 
     if (_input.cloudDensity > 0) {
         cb->setGraphicsPipeline(_cloudPipeline.get());
@@ -1088,6 +1158,114 @@ void Map3DRenderer::_buildMission()
     }
 }
 
+void Map3DRenderer::_buildFence(const QMatrix4x4& viewProjection, QRhiResourceUpdateBatch* rub)
+{
+    // The outlines and the lowest ground along them, made again as the fence or the world frame changes, and every
+    // second while the ground under them is still coming in
+    const double now = nowSeconds();
+    const bool retry = _fenceNeedsTerrain && (now - _fenceBuilt > 1);
+    if ((_input.fenceExclusions != _fenceShapes) || (_frame.version() != _fenceFrameVersion) || retry) {
+        _fenceShapes = _input.fenceExclusions;
+        _fenceFrameVersion = _frame.version();
+        _fenceBuilt = now;
+        _fenceNeedsTerrain = false;
+        _fenceWalls.clear();
+        for (const FenceShape& shape : std::as_const(_fenceShapes)) {
+            FenceWall wall;
+            wall.lowest = std::numeric_limits<double>::max();
+            for (qsizetype i = 0; i < shape.corners.size(); i++) {
+                const QPair<double, double>& from = shape.corners.at(i);
+                const QPair<double, double>& to = shape.corners.at((i + 1) % shape.corners.size());
+                double fromX = 0;
+                double fromY = 0;
+                double toX = 0;
+                double toY = 0;
+                _frame.toLocal(from.first, from.second, fromX, fromY);
+                _frame.toLocal(to.first, to.second, toX, toY);
+                wall.points.emplace_back(fromX, fromY);
+                const double length = std::hypot(toX - fromX, toY - fromY);
+                const int steps = std::clamp(static_cast<int>(std::ceil(length / kFenceSpacing)), 1, kFenceMaxSteps);
+                for (int k = 0; k < steps; k++) {
+                    const double t = static_cast<double>(k) / steps;
+                    bool known = false;
+                    double ground = _terrainHeight(from.first + (to.first - from.first) * t,
+                                                   from.second + (to.second - from.second) * t, known);
+                    if (!known) {
+                        // The ground under the view, until its own is in
+                        ground = _groundHeight;
+                        _fenceNeedsTerrain = true;
+                    }
+                    wall.lowest = std::min(wall.lowest, ground);
+                }
+            }
+            _fenceWalls.push_back(wall);
+        }
+        _fenceHeight = qQNaN();
+    }
+    if (_fenceWalls.empty()) {
+        _fenceVertexData.clear();
+        return;
+    }
+
+    // Up to twice the vehicle's height over the lowest ground, or 200 m, whichever is more: the vehicle stays out of
+    // them at any height, so they only show where they are. Made again as it climbs or descends by a metre.
+    double lowest = std::numeric_limits<double>::max();
+    for (const FenceWall& wall : _fenceWalls) {
+        lowest = std::min(lowest, wall.lowest);
+    }
+    const double height = std::max(kFenceLeastHeight, _input.connected ? 2 * (_vehicle.z - lowest) : 0.0);
+    if (std::isnan(_fenceHeight) || (std::abs(height - _fenceHeight) >= 1)) {
+        _fenceHeight = height;
+        _fenceVertexData.clear();
+        const auto vertex = [this](const QPointF& at, double z, float alpha) {
+            _fenceVertexData.insert(_fenceVertexData.end(),
+                                    {static_cast<float>(at.x()), static_cast<float>(at.y()), static_cast<float>(z),
+                                     kFenceColor[0], kFenceColor[1], kFenceColor[2], alpha});
+        };
+        // Two triangles between two heights, from one corner to the next
+        const auto band = [&vertex](const QPointF& a, const QPointF& b, double low, double high, float lowAlpha,
+                                    float highAlpha) {
+            vertex(a, low, lowAlpha);
+            vertex(b, low, lowAlpha);
+            vertex(a, high, highAlpha);
+            vertex(a, high, highAlpha);
+            vertex(b, low, lowAlpha);
+            vertex(b, high, highAlpha);
+        };
+        for (const FenceWall& wall : _fenceWalls) {
+            const double foot = wall.lowest - kFenceUnder;
+            const double middle = wall.lowest + kFenceMiddle * height;
+            const double top = wall.lowest + height;
+            for (size_t i = 0; i < wall.points.size(); i++) {
+                const QPointF& a = wall.points[i];
+                const QPointF& b = wall.points[(i + 1) % wall.points.size()];
+                band(a, b, foot, middle, kFenceFootAlpha, kFenceMiddleAlpha);
+                band(a, b, middle, top, kFenceMiddleAlpha, 0);
+            }
+        }
+    }
+
+    const quint32 bytes = static_cast<quint32>(_fenceVertexData.size() * sizeof(float));
+    if (!_fenceVertices || (_fenceVertices->size() < bytes)) {
+        _fenceVertices.reset(
+            _rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, std::max<quint32>(bytes, 64 * 1024)));
+        _fenceVertices->create();
+    }
+    rub->updateDynamicBuffer(_fenceVertices.get(), 0, bytes, _fenceVertexData.data());
+    if (!_fenceUniforms) {
+        _fenceUniforms.reset(_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, kFenceUniformSize));
+        _fenceUniforms->create();
+        _fenceBindings.reset(_rhi->newShaderResourceBindings());
+        _fenceBindings->setBindings({QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+            _fenceUniforms.get())});
+        _fenceBindings->create();
+    }
+    float uniforms[16];
+    writeMatrix(uniforms, viewProjection);
+    rub->updateDynamicBuffer(_fenceUniforms.get(), 0, sizeof(uniforms), uniforms);
+}
+
 QRhiTexture* Map3DRenderer::_labelTexture(const QString& label, QRhiResourceUpdateBatch* rub)
 {
     auto it = _labelQuads.find(label);
@@ -1129,6 +1307,14 @@ void Map3DRenderer::_buildMarkers(QRhiResourceUpdateBatch* rub)
     };
     ensureTexture(_markerQuads, QStringLiteral(":/qml/QGroundControl/TitanMap3D/images/wp_3d.png"));
     ensureTexture(_markerAltQuads, QStringLiteral(":/qml/QGroundControl/TitanMap3D/images/wp_3d_alt.png"));
+    if (!_rallyQuads.texture) {
+        const QImage image = rallyImage();
+        _rallyQuads.texture.reset(_rhi->newTexture(QRhiTexture::RGBA8, image.size(), 1,
+                                                   QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips));
+        _rallyQuads.texture->create();
+        rub->uploadTexture(_rallyQuads.texture.get(), image);
+        rub->generateMips(_rallyQuads.texture.get());
+    }
 
     struct Marker
     {
@@ -1136,6 +1322,8 @@ void Map3DRenderer::_buildMarkers(QRhiResourceUpdateBatch* rub)
         QString label;
         bool special = false;
         double distance = 0;
+        bool rally = false;
+        QString text;  ///< a rally point's tooltip
     };
 
     // Numbered as Mission Planner numbers them: by position among the items that have one, home first
@@ -1161,6 +1349,14 @@ void Map3DRenderer::_buildMarkers(QRhiResourceUpdateBatch* rub)
         Marker marker;
         marker.point = _input.guidedTarget;
         marker.label = QStringLiteral("G");
+        markers.append(marker);
+    }
+    // The rally points, at their altitudes as the waypoints are drawn
+    for (const RallyPoint& rally : std::as_const(_input.rallyPoints)) {
+        Marker marker;
+        marker.point = MissionPoint{MissionPoint::Kind::Waypoint, rally.lat, rally.lng, rally.alt};
+        marker.rally = true;
+        marker.text = rally.text;
         markers.append(marker);
     }
 
@@ -1205,6 +1401,26 @@ void Map3DRenderer::_buildMarkers(QRhiResourceUpdateBatch* rub)
         const double z = position.z();
         const bool isHome = marker.point.kind == MissionPoint::Kind::Home;
         QList<PendingQuad>& batch = isHome ? home : normal;
+
+        if (marker.rally) {
+            // Square to the camera, however it looks down on it, as TitanPlanner draws it
+            const float half = static_cast<float>(markerHalfSize * kRallySize);
+            const QVector3D right = QVector3D(_view(0, 0), _view(0, 1), _view(0, 2)) * half;
+            const QVector3D up = QVector3D(_view(1, 0), _view(1, 1), _view(1, 2)) * half;
+            batch.append({&_rallyQuads, appendQuad(vertices, position - right + up, position + right + up,
+                                                   position - right - up, position + right - up)});
+            _output.markersDrawn++;
+            // Where it is on the screen, and how large, for its tooltip
+            const QVector4D clip = (_overlayProjection * _view).map(QVector4D(position, 1));
+            if (clip.w() > 0) {
+                const QSize size = renderTarget()->pixelSize();
+                _output.points.append({static_cast<float>((clip.x() / clip.w() + 1) * 0.5 * size.width()),
+                                       static_cast<float>((1 - clip.y() / clip.w()) * 0.5 * size.height()),
+                                       std::max(8.0f, half * _overlayProjection(1, 1) / clip.w() * size.height() / 2),
+                                       marker.text});
+            }
+            continue;
+        }
 
         // Face the camera: the billboard's horizontal axis is perpendicular to the view direction
         const double toCamera = std::atan2(_camera.x - x, _camera.y - y);

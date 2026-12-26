@@ -53,6 +53,23 @@ struct AdsbAircraft
     int threatLevel = 0;     ///< MAV_COLLISION_THREAT_LEVEL from the vehicle
 };
 
+/// A fence exclusion, a polygon or a circle, as the corners of its outline, closed
+struct FenceShape
+{
+    QList<QPair<double, double>> corners;  ///< latitude, longitude
+
+    bool operator==(const FenceShape&) const = default;
+};
+
+/// A rally point, at its altitude above home, and what it says under the pointer
+struct RallyPoint
+{
+    double lat = 0;
+    double lng = 0;
+    double alt = 0;
+    QString text;
+};
+
 /// A connected vehicle other than the one followed, drawn at half opacity as the 2D map draws it.
 struct OtherVehicle
 {
@@ -116,6 +133,8 @@ struct FrameInput
     bool hasGuidedTarget = false;
     MissionPoint guidedTarget;
     QList<AdsbAircraft> adsb;
+    QList<FenceShape> fenceExclusions;
+    QList<RallyPoint> rallyPoints;
     QString imageryMapType;
     qreal devicePixelRatio = 1;
     QColor skyTop;
@@ -132,12 +151,22 @@ struct AdsbScreenPosition
     double distance = 0;  ///< from our vehicle, metres
 };
 
+/// A rally point where it was drawn last frame, for hover tooltips.
+struct PointScreenPosition
+{
+    float x = 0;
+    float y = 0;
+    float radius = 0;
+    QString text;
+};
+
 /// What the renderer reports back after a frame.
 struct FrameOutput
 {
     bool terrainBusy = true;
     int markersDrawn = 0;
-    QList<AdsbScreenPosition> adsb;  ///< nearest last
+    QList<AdsbScreenPosition> adsb;     ///< nearest last
+    QList<PointScreenPosition> points;  ///< nearest last
     QVariantMap stats;
 };
 

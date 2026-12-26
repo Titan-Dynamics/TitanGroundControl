@@ -9,6 +9,7 @@
 #include "ADSBVehicleManager.h"
 #include "FactMetaData.h"
 #include "FlightMapSettings.h"
+#include "GeoFenceManager.h"
 #include "HudData.h"
 #include "Map3DModel.h"
 #include "Map3DRenderer.h"
@@ -18,8 +19,11 @@
 #include "MissionManager.h"
 #include "MultiVehicleManager.h"
 #include "ParameterManager.h"
+#include "QGCFenceCircle.h"
+#include "QGCFencePolygon.h"
 #include "QGCMapUrlEngine.h"
 #include "QmlObjectListModel.h"
+#include "RallyPointManager.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VehicleGPSFactGroup.h"
@@ -371,6 +375,7 @@ void Map3DItem::_refreshInput()
     }
 
     _refreshMission();
+    _refreshFenceAndRally();
     _refreshAdsb();
     _refreshOtherVehicles();
 }
@@ -478,6 +483,55 @@ void Map3DItem::_refreshMission()
     _input.currentWaypoint = static_cast<int>(factValue(_vehicle->missionItemIndex()));
 }
 
+void Map3DItem::_refreshFenceAndRally()
+{
+    // As TitanPlanner's 3D map shows them: the fence's exclusions, polygons and circles, and the rally points
+    _input.fenceExclusions.clear();
+    _input.rallyPoints.clear();
+    if (!_vehicle) {
+        return;
+    }
+    if (GeoFenceManager* const fence = _vehicle->geoFenceManager()) {
+        for (const QGCFencePolygon& polygon : fence->polygons()) {
+            const QList<QGeoCoordinate> corners = polygon.coordinateList();
+            if (polygon.inclusion() || (corners.size() < 3)) {
+                continue;
+            }
+            FenceShape shape;
+            for (const QGeoCoordinate& corner : corners) {
+                shape.corners.append({corner.latitude(), corner.longitude()});
+            }
+            _input.fenceExclusions.append(shape);
+        }
+        constexpr int kCircleSides = 72;
+        for (const QGCFenceCircle& circle : fence->circles()) {
+            // radius() is not const, though it only hands back the fact
+            const double radius = const_cast<QGCFenceCircle&>(circle).radius()->rawValue().toDouble();
+            if (circle.inclusion() || !(radius > 0)) {
+                continue;
+            }
+            FenceShape shape;
+            for (int i = 0; i < kCircleSides; i++) {
+                const QGeoCoordinate corner = circle.center().atDistanceAndAzimuth(radius, 360.0 * i / kCircleSides);
+                shape.corners.append({corner.latitude(), corner.longitude()});
+            }
+            _input.fenceExclusions.append(shape);
+        }
+    }
+    if (RallyPointManager* const rally = _vehicle->rallyPointManager()) {
+        for (const QGeoCoordinate& point : rally->points()) {
+            if ((point.latitude() == 0) && (point.longitude() == 0)) {
+                continue;
+            }
+            const double altitude = std::isnan(point.altitude()) ? 0 : point.altitude();
+            _input.rallyPoints.append(
+                {point.latitude(), point.longitude(), altitude,
+                 tr("Rally Point\nAlt: %1")
+                     .arg(qRound(FactMetaData::metersToAppSettingsVerticalDistanceUnits(altitude).toDouble()))});
+        }
+    }
+}
+
 void Map3DItem::_refreshAdsb()
 {
     _input.adsb.clear();
@@ -547,18 +601,27 @@ void Map3DItem::hover(qreal x, qreal y)
             break;
         }
     }
-    if (tooltip != _adsbTooltip) {
-        _adsbTooltip = tooltip;
-        emit adsbTooltipChanged();
+    // A rally point under the pointer, where no aircraft is: nearest last
+    for (qsizetype i = _output.points.size() - 1; tooltip.isEmpty() && (i >= 0); i--) {
+        const PointScreenPosition& position = _output.points[i];
+        const float dx = px - position.x;
+        const float dy = py - position.y;
+        if (dx * dx + dy * dy <= position.radius * position.radius) {
+            tooltip = position.text;
+        }
+    }
+    if (tooltip != _tooltip) {
+        _tooltip = tooltip;
+        emit tooltipChanged();
     }
 }
 
 void Map3DItem::hoverExited()
 {
     _hovering = false;
-    if (!_adsbTooltip.isEmpty()) {
-        _adsbTooltip.clear();
-        emit adsbTooltipChanged();
+    if (!_tooltip.isEmpty()) {
+        _tooltip.clear();
+        emit tooltipChanged();
     }
 }
 

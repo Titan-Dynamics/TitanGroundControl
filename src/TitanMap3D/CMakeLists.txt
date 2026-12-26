@@ -52,6 +52,7 @@ qt_add_shaders(
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain.vert
+    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/wall.vert
 )
 
 qt_add_library(TitanMap3DModule STATIC)

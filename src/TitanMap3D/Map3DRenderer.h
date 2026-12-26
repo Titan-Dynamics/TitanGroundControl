@@ -115,6 +115,7 @@ private:
     QVector3D _missionPosition(const Map3D::MissionPoint& point);
     void _buildMission();
     void _buildMarkers(QRhiResourceUpdateBatch* rub);
+    void _buildFence(const QMatrix4x4& viewProjection, QRhiResourceUpdateBatch* rub);
     void _buildVehicleOverlays();
     void _buildAdsb(const QMatrix4x4& viewProjection, const QSize& size);
     void _updateStats(double viewRadius, double frameMs, double cpuMs);
@@ -199,6 +200,7 @@ private:
     std::unique_ptr<QRhiGraphicsPipeline> _quadNoDepthPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> _modelPipeline;
     std::unique_ptr<QRhiGraphicsPipeline> _cloudPipeline;
+    std::unique_ptr<QRhiGraphicsPipeline> _fencePipeline;
 
     // Sky
     std::unique_ptr<QRhiBuffer> _skyVertices;
@@ -216,8 +218,28 @@ private:
     std::unique_ptr<QRhiBuffer> _quadUniforms;
     TexturedQuads _markerQuads;
     TexturedQuads _markerAltQuads;
+    TexturedQuads _rallyQuads;
     QHash<QString, std::shared_ptr<TexturedQuads>> _labelQuads;
     QList<QuadDraw> _quadDraws;  ///< in draw order: far to near, home last
+
+    // The fence's exclusions (pass 1), as TitanPlanner's 3D map draws them: red walls among the terrain, each from
+    // under the lowest ground along it, fading out as they rise
+    struct FenceWall
+    {
+        std::vector<QPointF> points;  ///< its outline, closed, in the world frame
+        double lowest = 0;            ///< the lowest ground along it
+    };
+
+    QList<Map3D::FenceShape> _fenceShapes;  ///< what the walls were made from
+    std::vector<FenceWall> _fenceWalls;
+    int _fenceFrameVersion = -1;
+    bool _fenceNeedsTerrain = false;
+    double _fenceBuilt = 0;
+    double _fenceHeight = qQNaN();  ///< the height the walls' vertices were made for
+    std::vector<float> _fenceVertexData;
+    std::unique_ptr<QRhiBuffer> _fenceVertices;
+    std::unique_ptr<QRhiBuffer> _fenceUniforms;
+    std::unique_ptr<QRhiShaderResourceBindings> _fenceBindings;
 
     // Vehicle models, by file, loaded off the render thread
     QHash<QString, std::shared_ptr<ModelMesh>> _modelMeshes;

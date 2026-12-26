@@ -103,7 +103,7 @@ Item {
     }
 
     Rectangle {
-        id:         adsbTooltip
+        id:         tooltipBox
         x:          Math.min(mouseArea.mouseX + 15, root.width - width - 4)
         y:          Math.min(mouseArea.mouseY + 15, root.height - height - 4)
         width:      tooltipLabel.contentWidth + ScreenTools.defaultFontPixelWidth * 1.5
@@ -111,12 +111,12 @@ Item {
         radius:     ScreenTools.defaultFontPixelHeight / 4
         color:      Qt.rgba(1, 1, 1, 0.92)
         border.color: Qt.rgba(0, 0, 0, 0.4)
-        visible:    map3D.adsbTooltip !== ""
+        visible:    map3D.tooltip !== ""
 
         QGCLabel {
             id:                 tooltipLabel
             anchors.centerIn:   parent
-            text:               map3D.adsbTooltip
+            text:               map3D.tooltip
             color:              "black"
         }
     }

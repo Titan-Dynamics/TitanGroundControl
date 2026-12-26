@@ -38,7 +38,7 @@ class Map3DItem : public QQuickRhiItem
     Q_PROPERTY(double cameraAngle READ cameraAngle WRITE setCameraAngle NOTIFY cameraChanged)
     Q_PROPERTY(bool vehicleConnected READ vehicleConnected NOTIFY vehicleConnectedChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
-    Q_PROPERTY(QString adsbTooltip READ adsbTooltip NOTIFY adsbTooltipChanged)
+    Q_PROPERTY(QString tooltip READ tooltip NOTIFY tooltipChanged)
 
 public:
     explicit Map3DItem(QQuickItem* parent = nullptr);
@@ -78,11 +78,11 @@ public:
 
     QVariantMap stats() const { return _output.stats; }
 
-    QString adsbTooltip() const { return _adsbTooltip; }
+    QString tooltip() const { return _tooltip; }
 
     /// Keeps the full frame rate for a moment, e.g. after input.
     Q_INVOKABLE void markActive();
-    /// Updates adsbTooltip for the aircraft under a point in item coordinates, if any.
+    /// Updates tooltip for the aircraft or rally point under a point in item coordinates, if any.
     Q_INVOKABLE void hover(qreal x, qreal y);
     /// Clears the hover state.
     Q_INVOKABLE void hoverExited();
@@ -101,7 +101,7 @@ signals:
     void cameraChanged();
     void vehicleConnectedChanged();
     void statsChanged();
-    void adsbTooltipChanged();
+    void tooltipChanged();
 
 protected:
     QQuickRhiItemRenderer* createRenderer() override;
@@ -116,6 +116,7 @@ private:
     void _refreshInput();
     void _refreshMission();
     void _refreshAdsb();
+    void _refreshFenceAndRally();
     void _refreshOtherVehicles();
     bool _needsFrame() const;
     QString _imageryMapType() const;
@@ -136,7 +137,7 @@ private:
     Map3D::FrameInput _input;
     Map3D::FrameOutput _output;
     std::shared_ptr<Map3D::TileLoader> _loader;
-    QString _adsbTooltip;
+    QString _tooltip;
     quint32 _hoveredIcao = 0;
     QPointF _hoverPoint;
     bool _hovering = false;
