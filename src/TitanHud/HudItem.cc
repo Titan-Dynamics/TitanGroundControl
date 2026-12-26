@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QtMath>
@@ -19,25 +20,8 @@
 
 namespace {
 /// At most about 60 frames a second
-constexpr int kMinPaintIntervalMs = 16;
-/// The speed and altitude tapes show this much either side of the value
-constexpr double kSpeedTapeHalfRange = 12.0;     ///< m/s
-constexpr double kAltitudeTapeHalfRange = 15.0;  ///< m
-/// How far ahead the speed and altitude trend vectors reach
-constexpr double kTrendSeconds = 6.0;
-/// Below this ground speed the flight path is mostly GPS noise
-constexpr double kFlightPathMinSpeed = 2.0;  ///< m/s
-constexpr double kMinTimeToGoSpeed = 1.0;    ///< m/s
-constexpr double kMetersPerDegreeLatitude = 111320.0;
-
-double wrap180(double degrees)
-{
-    double wrapped = std::fmod(degrees + 180.0, 360.0);
-    if (wrapped < 0.0) {
-        wrapped += 360.0;
-    }
-    return wrapped - 180.0;
-}
+constexpr int MIN_PAINT_INTERVAL_MS = 16;
+constexpr double METERS_PER_DEGREE = 111319.5;
 
 double factValue(Fact* fact)
 {
@@ -49,8 +33,13 @@ double groupValue(FactGroup* group, const char* name)
     if (!group) {
         return qQNaN();
     }
-    Fact* const fact = group->getFact(QString::fromLatin1(name));
-    return factValue(fact);
+    return factValue(group->getFact(QString::fromLatin1(name)));
+}
+
+/// What the vehicle has not reported counts as zero, as in Mission Planner
+double orZero(double value)
+{
+    return std::isnan(value) ? 0.0 : value;
 }
 
 HudFrame::Battery batteryValues(QmlObjectListModel* batteries, int index)
@@ -75,11 +64,10 @@ HudItem::HudItem(QQuickItem* parent)
     : QQuickItem(parent)
 {
     setFlag(ItemHasContents, true);
-    HudPainter::registerFont();
     _clock.start();
     _painter.setMaxThreadCount(1);
     _paintInterval.setSingleShot(true);
-    _paintInterval.setInterval(kMinPaintIntervalMs);
+    _paintInterval.setInterval(MIN_PAINT_INTERVAL_MS);
     (void) connect(&_paintInterval, &QTimer::timeout, this, [this]() {
         if (_paintPending) {
             _requestPaint();
@@ -172,111 +160,82 @@ HudFrame HudItem::_collectFrame() const
     f.speedUnits = FactMetaData::appSettingsSpeedUnitsString();
     f.altitudeUnits = FactMetaData::appSettingsVerticalDistanceUnitsString();
     f.distanceUnits = FactMetaData::appSettingsHorizontalDistanceUnitsString();
-    f.speedRange = FactMetaData::metersSecondToAppSettingsSpeedUnits(kSpeedTapeHalfRange).toDouble();
-    f.altitudeRange = FactMetaData::metersToAppSettingsVerticalDistanceUnits(kAltitudeTapeHalfRange).toDouble();
+    f.speedPerMeter = FactMetaData::metersSecondToAppSettingsSpeedUnits(1.0).toDouble();
+    f.altitudePerMeter = FactMetaData::metersToAppSettingsVerticalDistanceUnits(1.0).toDouble();
+    f.distancePerMeter = FactMetaData::metersToAppSettingsHorizontalDistanceUnits(1.0).toDouble();
 
     Vehicle* const vehicle = _data ? _data->vehicle() : nullptr;
     if (!vehicle) {
         return f;
     }
 
-    // To the user's units, keeping NaN for values not reported yet
-    auto speed = [](double metersSecond) {
-        return std::isnan(metersSecond) ? qQNaN()
-                                        : FactMetaData::metersSecondToAppSettingsSpeedUnits(metersSecond).toDouble();
-    };
-    auto vertical = [](double meters) {
-        return std::isnan(meters) ? qQNaN() : FactMetaData::metersToAppSettingsVerticalDistanceUnits(meters).toDouble();
-    };
-    auto horizontal = [](double meters) {
-        return std::isnan(meters) ? qQNaN()
-                                  : FactMetaData::metersToAppSettingsHorizontalDistanceUnits(meters).toDouble();
-    };
-
-    f.hasVehicle = true;
-    f.connected = !vehicle->vehicleLinkManager()->communicationLost();
+    f.connected = true;
     f.armed = vehicle->armed();
-    f.recentlyArmed = _data->recentlyArmed();
-    f.failsafe = _data->failsafe();
-    f.safetyActive = _data->safetyActive();
-    f.prearmAvailable = vehicle->readyToFlyAvailable();
-    f.prearmOk = vehicle->readyToFly();
-    f.fixedWing = vehicle->fixedWing() || vehicle->vtol();
-
     f.roll = factValue(vehicle->roll());
     f.pitch = factValue(vehicle->pitch());
     f.heading = factValue(vehicle->heading());
-    const double groundSpeed = factValue(vehicle->groundSpeed());
-    const double climbRate = factValue(vehicle->climbRate());
-    if (groundSpeed > kFlightPathMinSpeed) {
-        f.flightPathValid = true;
-        f.flightPathAngle = qRadiansToDegrees(std::atan2(std::isnan(climbRate) ? 0.0 : climbRate, groundSpeed));
-        const double course = groupValue(vehicle->gpsFactGroup(), "courseOverGround");
-        if (!std::isnan(course) && !std::isnan(f.heading)) {
-            f.groundTrack = course;
-            f.drift = wrap180(course - f.heading);
-        }
-    }
-    f.turnRate = _data->turnRate();
-    f.targetHeading = _data->navBearing();
+    f.groundCourse = groupValue(vehicle->gpsFactGroup(), "courseOverGround");
+    f.navBearing = orZero(_data->navBearing());
+    f.homeBearing = factValue(vehicle->headingToHome());
+    f.distanceToHome = factValue(vehicle->distanceToHome()) * f.distancePerMeter;
 
-    f.airspeed = speed(factValue(vehicle->airSpeed()));
-    f.groundspeed = speed(groundSpeed);
-    f.speedTrend = speed(_data->airspeedAccel() * kTrendSeconds);
-    f.targetSpeed = speed(_data->targetAirspeed());
-    f.verticalSpeed = speed(climbRate);
-    f.aoa = _data->angleOfAttack();
+    const double airspeed = factValue(vehicle->airSpeed());
+    const double groundspeed = factValue(vehicle->groundSpeed());
+    f.airspeed = airspeed * f.speedPerMeter;
+    f.groundspeed = groundspeed * f.speedPerMeter;
+    f.targetSpeed = orZero(_data->targetAirspeed()) * f.speedPerMeter;
+    f.airspeedAccel = _data->airspeedAccel() * f.speedPerMeter;
+    // The lowest safe airspeed, where the vehicle's parameters say
+    if (const std::optional<double> lowest = _data->parameter(QStringLiteral("AIRSPEED_MIN"))) {
+        f.lowAirspeed = airspeed < *lowest;
+        f.lowGroundspeed = groundspeed < *lowest;
+    }
 
     const double altitude = factValue(vehicle->altitudeRelative());
-    f.altitude = vertical(altitude);
-    f.altitudeTrend = vertical(std::isnan(climbRate) ? 0.0 : climbRate * kTrendSeconds);
-    f.targetAltitude = vertical(_data->targetAltitude());
+    f.altitude = altitude * f.altitudePerMeter;
+    f.targetAltitude = orZero(_data->targetAltitude()) * f.altitudePerMeter;
     f.homeSet = vehicle->homePosition().isValid();
-
-    f.xtrack = _data->xtrackError();
-    f.distanceToHome = horizontal(factValue(vehicle->distanceToHome()));
-    f.headingToHome = factValue(vehicle->headingToHome());
-    const double waypoint = factValue(vehicle->missionItemIndex());
-    f.wpNumber = std::isnan(waypoint) ? 0 : static_cast<int>(waypoint);
-    f.wpDistance = horizontal(_data->wpDistance());
-    f.wpBearing = std::isnan(_data->targetBearing()) ? factValue(vehicle->headingToNextWP()) : _data->targetBearing();
-    if (!std::isnan(_data->wpDistance()) && (groundSpeed > kMinTimeToGoSpeed)) {
-        f.wpTimeToGo = _data->wpDistance() / groundSpeed;
-    }
-    f.mode = vehicle->flightMode();
-    f.windDirection = groupValue(vehicle->windFactGroup(), "direction");
-    f.windSpeed = speed(groupValue(vehicle->windFactGroup(), "speed"));
-
-    f.battery = batteryValues(vehicle->batteries(), 0);
-    f.battery2 = batteryValues(vehicle->batteries(), 1);
-    const double fix = groupValue(vehicle->gpsFactGroup(), "lock");
-    f.gpsFix = std::isnan(fix) ? -1 : static_cast<int>(fix);
-    const double satellites = groupValue(vehicle->gpsFactGroup(), "count");
-    f.gpsSatellites = std::isnan(satellites) ? -1 : static_cast<int>(satellites);
-    const double fix2 = groupValue(vehicle->gps2FactGroup(), "lock");
-    f.gps2Fix = std::isnan(fix2) ? -1 : static_cast<int>(fix2);
-    FactGroup* const vibration = vehicle->vibrationFactGroup();
-    for (const char* axis : {"xAxis", "yAxis", "zAxis"}) {
-        const double value = groupValue(vibration, axis);
-        if (!std::isnan(value)) {
-            f.vibration = std::isnan(f.vibration) ? value : std::max(f.vibration, value);
-        }
-    }
-    f.ekfStatus = _data->ekfStatus();
-    f.linkQuality = f.connected ? std::clamp(100.0 - vehicle->mavlinkLossPercent(), 0.0, 100.0) : 0.0;
-    f.message = _data->message();
-    f.messageSeverity = _data->messageSeverity();
-
-    // The instrument panel's ground grid is laid out from home, so it slides by under the vehicle
+    // The grid on the ground is laid out from home, so it slides by under the vehicle
     const QGeoCoordinate home = vehicle->homePosition();
     const QGeoCoordinate position = vehicle->coordinate();
     if (home.isValid() && position.isValid()) {
-        f.northMeters = (position.latitude() - home.latitude()) * kMetersPerDegreeLatitude;
-        f.eastMeters = (position.longitude() - home.longitude()) * kMetersPerDegreeLatitude *
+        f.northMeters = (position.latitude() - home.latitude()) * METERS_PER_DEGREE;
+        f.eastMeters = (position.longitude() - home.longitude()) * METERS_PER_DEGREE *
                        std::cos(qDegreesToRadians(home.latitude()));
     }
-    f.heightMeters = std::isnan(altitude) ? 0.0 : altitude;
+    f.heightMeters = altitude;
+    f.climbRate = factValue(vehicle->climbRate());
 
+    f.mode = vehicle->flightMode();
+    f.wpNumber = static_cast<int>(orZero(factValue(vehicle->missionItemIndex())));
+    f.wpDistance = orZero(_data->wpDistance()) * f.distancePerMeter;
+    f.wpBearing = orZero(_data->targetBearing());
+    f.atTarget = _data->atTarget();
+    f.xtrack = orZero(_data->xtrackError());
+    f.aoa = orZero(_data->angleOfAttack());
+    f.ssa = orZero(_data->sideslip());
+
+    f.batteries.append(batteryValues(vehicle->batteries(), 0));
+    const HudFrame::Battery second = batteryValues(vehicle->batteries(), 1);
+    if (second.voltage > 0.0) {
+        f.batteries.append(second);
+    }
+
+    f.ekfStatus = _data->ekfStatus();
+    FactGroup* const vibration = vehicle->vibrationFactGroup();
+    f.vibration = std::max({orZero(groupValue(vibration, "xAxis")), orZero(groupValue(vibration, "yAxis")),
+                            orZero(groupValue(vibration, "zAxis"))});
+    f.load = _data->load();
+    // Without packets every mark turns gray and LINK LOST flashes
+    f.linkQuality = vehicle->vehicleLinkManager()->communicationLost()
+                        ? 0.0
+                        : std::clamp(100.0 - vehicle->mavlinkLossPercent(), 0.0, 100.0);
+    // Ready, or the autopilot runs no pre-arm checks
+    f.prearmOk = !vehicle->readyToFlyAvailable() || vehicle->readyToFly();
+    f.safetyActive = _data->safetyActive();
+    f.failsafe = _data->failsafe();
+    f.message = _data->message();
+    f.messageSeverity = _data->messageSeverity();
     return f;
 }
 

@@ -6,6 +6,8 @@
 #include <QtCore/QtMath>
 
 #include "Fact.h"
+#include "HudRules.h"
+#include "ParameterManager.h"
 
 namespace {
 constexpr int kTickMs = 100;
@@ -32,7 +34,6 @@ void HudData::setVehicle(Vehicle* vehicle)
     if (_vehicle) {
         (void) connect(_vehicle, &Vehicle::mavlinkMessageReceived, this, &HudData::_handleMavlinkMessage);
         (void) connect(_vehicle, &Vehicle::textMessageReceived, this, &HudData::_handleTextMessage);
-        (void) connect(_vehicle, &Vehicle::armedChanged, this, &HudData::_handleArmedChanged);
         _tickTimer.start();
     } else {
         _tickTimer.stop();
@@ -41,18 +42,17 @@ void HudData::setVehicle(Vehicle* vehicle)
     emit dataChanged();
 }
 
-double HudData::turnRate() const
+std::optional<double> HudData::parameter(const QString& name) const
 {
     if (!_vehicle) {
-        return 0.0;
+        return std::nullopt;
     }
-    const double groundSpeed = _vehicle->groundSpeed()->rawValue().toDouble();
-    const double roll = _vehicle->roll()->rawValue().toDouble();
-    if (!(groundSpeed > 1.0) || std::isnan(roll)) {
-        return 0.0;
+    ParameterManager* const parameters = _vehicle->parameterManager();
+    if (!parameters || !parameters->parameterExists(ParameterManager::defaultComponentId, name)) {
+        return std::nullopt;
     }
-    // Coordinated-turn rate: g tan(roll) / v, in degrees per second
-    return qRadiansToDegrees(9.80665 * std::tan(qDegreesToRadians(roll)) / groundSpeed);
+    Fact* const fact = parameters->getParameter(ParameterManager::defaultComponentId, name);
+    return fact ? std::optional<double>(fact->rawValue().toDouble()) : std::nullopt;
 }
 
 double HudData::targetAltitude() const
@@ -85,6 +85,7 @@ void HudData::_handleMavlinkMessage(const mavlink_message_t& message)
             _altitudeError = nav.alt_error;
             _airspeedError = nav.aspd_error;
             _xtrackError = nav.xtrack_error;
+            _updateTarget();
             break;
         }
         case MAVLINK_MSG_ID_HEARTBEAT: {
@@ -97,6 +98,7 @@ void HudData::_handleMavlinkMessage(const mavlink_message_t& message)
             mavlink_sys_status_t status{};
             mavlink_msg_sys_status_decode(&message, &status);
             _safetyActive = (status.onboard_control_sensors_enabled & MAV_SYS_STATUS_SENSOR_MOTOR_OUTPUTS) == 0;
+            _load = status.load / 10.0;
             break;
         }
 #ifdef MAVLINK_MSG_ID_EKF_STATUS_REPORT
@@ -156,14 +158,15 @@ void HudData::_handleTextMessage(int sysid, int compid, int severity, const QStr
     emit dataChanged();
 }
 
-void HudData::_handleArmedChanged(bool armed)
+void HudData::_updateTarget()
 {
-    if (armed) {
-        _armedClock.restart();
-    } else {
-        _armedClock.invalidate();
+    if (!_vehicle) {
+        return;
     }
-    emit dataChanged();
+    const HudRules::ParameterLookup lookup = [this](const QString& name) { return parameter(name); };
+    const double radius =
+        HudRules::waypointRadius(lookup, _vehicle->fixedWing() || _vehicle->vtol(), _vehicle->flightMode());
+    _targetShown = HudRules::targetShown(_targetShown, std::isnan(_wpDistance) ? 0.0 : _wpDistance, radius);
 }
 
 void HudData::_tick()
@@ -173,11 +176,6 @@ void HudData::_tick()
     if (!_message.isEmpty() && _messageClock.isValid() && _messageClock.elapsed() >= kMessageExpiryMs) {
         _message.clear();
         _messageClock.invalidate();
-        changed = true;
-    }
-
-    if (_armedClock.isValid() && _armedClock.elapsed() >= kArmedFlashMs) {
-        _armedClock.invalidate();
         changed = true;
     }
 
@@ -195,7 +193,8 @@ void HudData::_tick()
             _lastAirspeed = airspeed;
             _airspeedClock.restart();
         }
-        changed = true;  // facts such as ground speed feed turnRate, which has no notify of its own
+        _updateTarget();
+        changed = true;  // the HUD also reads facts, such as the mode, that this has no notify of
     }
 
     if (changed) {
@@ -216,10 +215,11 @@ void HudData::_resetTelemetry()
     _sideslip = qQNaN();
     _failsafe = false;
     _safetyActive = false;
+    _load = 0.0;
+    _targetShown = true;
     _airspeedAccel = 0.0;
     _lastAirspeed = qQNaN();
     _airspeedClock.invalidate();
-    _armedClock.invalidate();
     _message.clear();
     _messageClock.invalidate();
 }

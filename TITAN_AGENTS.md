@@ -39,7 +39,7 @@ rather than in `AGENTS.md` / `CLAUDE.md`, which are upstream files.
 | Branding | `cmake/CustomOptions.cmake` (`QGC_APP_NAME` = `TitanGroundControl`, `QGC_ANDROID_PACKAGE_NAME` = `aero.titandynamics.titangroundcontrol`), `src/QmlControls/QGCPalette.cc` (orange accent, `brandPrimary`/`brandAccent`), `src/API/QGCCorePlugin.*` (update check and download URLs), icons under `resources/`, `deploy/`, `android/res/` |
 | Titan 3D map: a port of Mission Planner's Map3D (TitanPlanner `Controls/Map3D`) on Qt's RHI, separate from the 2D map | `src/TitanMap3D/`: `Map3DItem.*` (QML item, gathers telemetry, mission, ADS-B, the other connected vehicles and settings on the GUI thread), `Map3DRenderer.*` (render-thread frame, terrain engine GPU side, draw passes, the other vehicles with their rings and names), `Map3DScene.*` (VehicleTracker, CameraRig, Kalman filter, the CameraFlight between vehicles), `Map3DTerrain.*` (quadtree LOD, tile mesh builder), `Map3DTileLoader.*` (imagery + Terrarium elevation through the shared tile cache), `Map3DGeo.*` (UTM world frame, tile maths, frustum), `Map3DOverlays.*` (indicator lines, turn arc, trail), `Map3DClouds.*`, `Map3DModel.*` (STL loading), `shaders/`, `models/*.stl`, `images/` (waypoint markers, the tool strip's cube icon `map3d.svg`), QML `Map3DView.qml` (mouse controls, ADS-B tooltip), `Map3DStatsPanel.qml`, `Map3DState.qml` (singleton), tool strip actions (3D Setup opens the 3D Map settings page); hooks in `src/FlyView/FlyView.qml` (`map3DViewComponent`, `map3DLoader` and `map3DSplitLoader` in `mapHolder`, `_map3DCoversMap` on both 2D map engines, `_map3DSplitWidth` on the full-window items' right margin, `_mapViewportRect`, the PiP's `onPipClicked`) and `src/QmlControls/PipView.qml` (`pipClicked`), `src/FlyView/FlyViewWidgetLayer.qml` (map scale and GeoMap controls hidden while `Map3DState.coversMap`) and `src/FlyView/FlyViewToolStripActionList.qml`; tests in `test/TitanMap3D/` |
 | 3D map settings (Mission Planner's set and defaults, except waypoint markers at 25 m rather than 60, plus the fork's Split-screen) | `src/Settings/Map3DSettings.*`, `src/Settings/Map3D.SettingsGroup.json` (INI group `TitanMap3D`), `src/AppSettings/pages/Map3D.SettingsUI.json`, "3D Map" entry in `src/AppSettings/pages/SettingsPages.json` (replaces upstream's deprecated "3D View" page) and `Map3DSettings.qml` in the generated-pages list of `src/AppSettings/CMakeLists.txt` |
-| Titan HUD (instrument panel option, video overlay) | `src/TitanHud/` (`HudData.*`, `HudItem.*`, `HudPainter.*`, `TitanHud.qml`, `TitanHudInstrument.qml`, B612 Mono in `fonts/` under the SIL Open Font License, the no-video TV static `TvStatic.qml` with `shaders/tvstatic.frag`), `hudOverlay`, `hudScale` and `hudColor` facts in `Video.SettingsGroup.json`, "Titan HUD" in the `instrumentQmlFile2` enum of `src/Settings/FlyView.SettingsGroup.json`, overlay in `src/FlyView/FlightDisplayViewVideo.qml`; tests in `test/TitanHud/` |
+| Titan HUD (instrument panel option, video overlay), with TitanPlanner's Titan HUD look | `src/TitanHud/` (`HudRules.*`, its sizes and what shows when; `HudPainter.*`, its drawing; `HudData.*`, the telemetry `Vehicle` does not keep; `HudItem.*`, `TitanHud.qml`, `TitanHudInstrument.qml`, the no-video TV static `TvStatic.qml` with `shaders/tvstatic.frag`), `hudOverlay`, `hudScale` and `hudColor` facts in `Video.SettingsGroup.json`, "Titan HUD" in the `instrumentQmlFile2` enum of `src/Settings/FlyView.SettingsGroup.json`, overlay in `src/FlyView/FlightDisplayViewVideo.qml`; tests in `test/TitanHud/` |
 | Vehicle model decimation (TitanPlanner STLs) | `tools/titan/convert_vehicle_models.py` |
 | No "Connected to Vehicle" dialog for each vehicle after the first (swarms) | `_vehicleHeartbeatInfo` in `src/Vehicle/MultiVehicleManager.cc`; the tests that expected it, `test/GPS/Corrections/RTCMMAVLinkVehicleTest.cc` and `test/Vehicle/VehicleFirmwareUpdateTest.cc` |
 | Camera controls hidden unless switched on (Fly View settings → Show Camera Controls; the simple camera option only shows with it) | `showCameraControls` in `src/Settings/FlyView.SettingsGroup.json` and `FlyViewSettings.*`, `src/AppSettings/pages/FlyView.SettingsUI.json`, the `PhotoVideoControl` loaders in `src/FlyView/FlyViewTopRightColumnLayout.qml` and `src/FlyView/FlyViewTopRightPanel.qml` (whose camera page, swiping and page indicator go with it) |
@@ -188,22 +188,23 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
   above the terrain on the way (`_flyCamera`). The first vehicle to connect is still taken up at once, without a
   flight.
 - The 3D map has no HUD overlay (Mission Planner's `map3d_hud_overlay`); it was removed at the user's request.
-- - The HUD is the fork's own fighter-style design and deliberately does not copy Mission Planner's. `HudData`
-  decodes NAV_CONTROLLER_OUTPUT, HEARTBEAT, SYS_STATUS, EKF_STATUS_REPORT and AOA_SSA itself because `Vehicle` does
-  not keep them. `HudItem` gathers a `HudFrame` on the GUI thread and `HudPainter` paints it with QPainter on the
-  item's own thread, shown as a texture when done: a QQuickPaintedItem paints during the scene graph sync and held
-  the whole window to ~9 fps. A 1080p frame takes ~12 ms in a Debug build. The symbology is one color (`hudColor`,
-  white by default, the 3D map model color's choices but black and gray, at half opacity while no vehicle is
-  connected or its link is lost), with a dark halo over video and a glow on
-  the synthetic sky; amber and red only mark cautions and warnings (ARMED is red), and nominal system rows recede.
-  The layout scales with the HUD's size, and small HUDs leave out secondary text instead of shrinking it past
-  reading (`Detail`: full, compact for the instrument panel, minimal for the PiP); the overlay's `hudScale` setting
-  (`symbolScale`) only resizes the symbology. Over video the HUD covers just the part of the picture on screen,
-  since a fit or fill mode can make the picture overhang the view. Text is B612 Mono Bold, Airbus's cockpit display
-  typeface, blitted from cached glyph images. The flight path marker sits at the climb angle and drift (GPS track
-  minus heading) once moving faster than 2 m/s. The synthetic sky and ground (the instrument panel, and the overlay
-  while waiting for video, under a larger waiting message) carry a ground grid laid out from home that slides by
-  with the vehicle; it is never drawn over video.
+- The **HUD has TitanPlanner's Titan HUD look and colors**, in the Titan Dynamics theme: marks and text in `hudColor`
+  (white by default), each over a dark outline (#262728, three quarters opaque for lines), the autopilot's targets
+  orange (#FF911B), what is well green (#2ED85A), trends blue (#3D7BFF), the nose, the bank pointer and the flight
+  path marker red, cautions amber (#FFA500) and warnings red, on a blue sky and green ground with the grid on the
+  ground. Text is Arial (Liberation Sans or Arimo where there is no Arial), in whole pixels without kerning; each
+  glyph's outline and fill are cached as images, and a text's outlines are all drawn before its fills. The flight path
+  marker is the angle of attack and sideslip (AOA_SSA, so at the nose on a vehicle that does not send it). There is no
+  ARMED or DISARMED (the toolbar has it), no NO VEHICLE, no GPS row and no wind. Once communication is lost every mark
+  but the nose turns gray (#D3D3D3), the link row says LOST and LINK LOST flashes. The waypoint's distance and ETA go
+  within 1.25 of the waypoint radius and come back past 1.5 (`waypointRadius`, from `WP_RADIUS_M`, `WPNAV_RADIUS` or
+  `WP_RADIUS`, and a plane's loiter or RTL radius); the speed readout turns red under `AIRSPEED_MIN`. The fork's
+  `hudScale` (`symbolScale`) sizes the whole HUD, and the detail shown goes by the HUD's own size (`Detail`: full,
+  compact for the instrument panel, minimal for the PiP). `HudItem` gathers a `HudFrame` on the GUI thread and
+  `HudPainter` paints it with QPainter on the item's own thread, shown as a texture when done: a QQuickPaintedItem
+  paints during the scene graph sync and held the whole window to ~9 fps. Over video the HUD covers just the part of
+  the picture on screen, since a fit or fill mode can make the picture overhang the view, and draws no sky, ground or
+  grid; the instrument panel, and the overlay while waiting for video, under a larger waiting message, do.
 - **Internet ADS-B** ports TitanPlanner's adsb.cs (ADSB Server settings, Get Traffic From The Internet, off by
   default). While on it replaces the SBS server, whose controls are disabled. It polls adsb.fi
   (`/api/v3/lat/{lat}/lon/{lon}/dist/{nm}`, every 1.1 s) or an ADSBExchange-style server such as adsb.lol
@@ -388,8 +389,8 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
    smooth wheel zoom), `BatteryFactGroupListModel.*` and `BatteryFact.json` (`mahPerKm`, `whPerKm`),
    `FlyViewToolStripActionList.qml` (`Map3DShowAction`, `Map3DSettingsAction`), `FlightDisplayViewVideo.qml`
    (`TitanHud` and its waiting message, `TvStatic` in place of upstream's deleted `NoVideoBackground.jpg`, the
-   `_ar` guard), `src/AppSettings/CMakeLists.txt` (generated pages list), and `HudData.cc` / `Map3DItem.cc` against
-   the `Vehicle`, `MissionManager`, `ADSBVehicle`, tile cache (`QGeoFileTileCacheQGC`, `QGeoTileFetcherQGC`,
+   `_ar` guard), `src/AppSettings/CMakeLists.txt` (generated pages list), and `HudData.cc` / `HudItem.cc` / `Map3DItem.cc`
+   against the `Vehicle`, `ParameterManager`, `MissionManager`, `ADSBVehicle`, tile cache (`QGeoFileTileCacheQGC`, `QGeoTileFetcherQGC`,
    `QGCTileCacheDatabase` and its `Tiles` table) and `UrlFactory` APIs they use.
 5. Re-apply the CI policy to every upstream workflow, including new ones, and re-check the td workflows.
 6. Build Debug with tests against the required Qt. Before attributing a test failure to the merge, compare

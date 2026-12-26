@@ -12,6 +12,7 @@ private slots:
     void _instrumentFillsItsPanel();
     void _symbolScaleSizesTheSymbology();
     void _symbolColorTintsTheSymbology();
+    void _grayWithoutPackets();
     void _paintsWithoutVehicle();
     void _survivesMissingAndExtremeValues();
     void _paintsEveryAttitudeAndSize();

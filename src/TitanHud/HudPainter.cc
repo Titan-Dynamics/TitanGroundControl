@@ -2,12 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <initializer_list>
+#include <numbers>
 
-#include <QtCore/QList>
-#include <QtCore/QtMath>
+#include <QtCore/QStringList>
 #include <QtGui/QFont>
-#include <QtGui/QFontDatabase>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
@@ -16,1426 +14,1116 @@
 #include <QtGui/QRadialGradient>
 #include <QtGui/QTransform>
 
-#include "QGCLoggingCategory.h"
-
-QGC_LOGGING_CATEGORY(HudPainterLog, "TitanHud.HudPainter")
+using namespace HudRules;
 
 namespace {
-const QColor kCaution(0xFF, 0xC2, 0x3D);
-const QColor kWarning(0xFF, 0x50, 0x46);
-const QColor kHalo(0, 0, 0, 150);
-const QColor kPlate(0, 0, 0, 105);
-const QColor kSkyZenith(0x02, 0x09, 0x13);
-const QColor kSkyHorizon(0x13, 0x38, 0x4D);
-const QColor kGroundHorizon(0x26, 0x29, 0x16);
-const QColor kGroundNadir(0x06, 0x07, 0x04);
 
-const QString kFontFamily = QStringLiteral("B612 Mono");
+// The Titan Dynamics theme's
+const QColor OUTLINE(0x26, 0x27, 0x28);
+const QColor LOST(0xD3, 0xD3, 0xD3);
+const QColor PLATE = QColor::fromRgbF(0.0f, 0.0f, 0.0f, 0.157f);
+const QColor READOUT = QColor::fromRgbF(0.0f, 0.0f, 0.0f, 0.588f);
+const QColor TARGET(0xFF, 0x91, 0x1B);
+const QColor GOOD(0x2E, 0xD8, 0x5A);
+const QColor TREND(0x3D, 0x7B, 0xFF);
+const QColor REFERENCE(0xFF, 0x00, 0x00);
+const QColor CAUTION(0xFF, 0xA5, 0x00);
+const QColor WARNING(0xFF, 0x00, 0x00);
+const QColor SKY_TOP(0x4A, 0x90, 0xC9);
+const QColor SKY_BOTTOM(0x9D, 0xC4, 0xDB);
+const QColor GROUND_TOP(0x8B, 0xA5, 0x1E);
+const QColor GROUND_BOTTOM(0x36, 0x42, 0x05);
 
-constexpr double kHeadingHalfRange = 30.0;
-constexpr double kTurnTrendSeconds = 6.0;
-constexpr double kXtrackMetersPerDot = 20.0;
-constexpr double kAoaCaution = 15.0;
-constexpr double kAoaWarning = 21.0;
-constexpr double kVibrationCaution = 30.0;
-constexpr double kVibrationWarning = 60.0;
-constexpr double kEkfCaution = 0.5;
-constexpr double kEkfWarning = 0.8;
-constexpr double kMaxReadout = 1e9;
-/// Share of a unit over which a rolling digit turns to the next, centred on the half
-constexpr double kRollBand = 0.2;
-constexpr int kBlinkMs = 400;
-constexpr qsizetype kMaxCachedGlyphs = 4096;
+/// How dark the outline of a line is; a text's is opaque
+constexpr double LINE_OUTLINE = 0.75;
+/// The rows' labels and other secondary texts
+constexpr double DIM = 0.85;
+/// Canvas's: a miter join is bevelled once it would reach past four half widths
+constexpr double MITER_LIMIT = 4.0;
+constexpr qsizetype MAX_CACHED_GLYPHS = 4096;
 
-double wrap180(double degrees)
+int pixels(double size)
 {
-    double wrapped = std::fmod(degrees + 180.0, 360.0);
-    if (wrapped < 0.0) {
-        wrapped += 360.0;
-    }
-    return wrapped - 180.0;
+    return std::max(1, static_cast<int>(std::floor(size + 0.5)));
 }
 
-double wrap360(double degrees)
+QString number(double value)
 {
-    const double wrapped = std::fmod(degrees, 360.0);
-    return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
+    return QString::number(static_cast<qint64>(roundAway(value)));
 }
 
-double finiteOr(double value, double fallback)
+QFont hudFont(int pixelSize, bool bold)
 {
-    return std::isfinite(value) ? value : fallback;
+    // TitanPlanner's HUD font, and what has its measures where it isn't there
+    QFont font;
+    font.setFamilies({QStringLiteral("Arial"), QStringLiteral("Liberation Sans"), QStringLiteral("Arimo"),
+                      QStringLiteral("Helvetica")});
+    font.setStyleHint(QFont::SansSerif);
+    font.setPixelSize(pixelSize);
+    font.setWeight(bold ? QFont::Bold : QFont::Normal);
+    font.setKerning(false);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
 }
 
-QColor withAlpha(QColor color, qreal alpha)
+QColor withAlpha(QColor color, double alpha)
 {
-    color.setAlphaF(std::clamp(color.alphaF() * alpha, 0.0, 1.0));
+    color.setAlphaF(static_cast<float>(std::clamp(color.alphaF() * alpha, 0.0, 1.0)));
     return color;
 }
 
-bool blinkOn(const HudFrame& f)
-{
-    return (f.clockMs / kBlinkMs) % 2 == 0;
-}
-
-/// The smallest 1-2-5 step of at least minimum
-double niceStep(double minimum)
-{
-    const double magnitude = std::pow(10.0, std::floor(std::log10(std::max(minimum, 1e-6))));
-    for (const double factor : {1.0, 2.0, 5.0}) {
-        if (factor * magnitude >= minimum) {
-            return factor * magnitude;
-        }
-    }
-    return 10.0 * magnitude;
-}
-
-bool isMultiple(double value, double step)
-{
-    const double ratio = value / step;
-    return std::abs(ratio - std::round(ratio)) < 1e-6;
-}
-
-QColor severityColor(int severity, const QColor& normal)
-{
-    // MAV_SEVERITY: lower is worse; ERROR and worse are warnings, WARNING a caution
-    return severity <= 3 ? kWarning : severity == 4 ? kCaution : normal;
-}
-
-QString formatTime(double seconds)
-{
-    const qint64 total = qRound64(std::clamp(seconds, 0.0, 359999.0));
-    if (total >= 3600) {
-        return QStringLiteral("%1:%2:%3")
-            .arg(total / 3600)
-            .arg((total / 60) % 60, 2, 10, QLatin1Char('0'))
-            .arg(total % 60, 2, 10, QLatin1Char('0'));
-    }
-    return QStringLiteral("%1:%2").arg(total / 60, 2, 10, QLatin1Char('0')).arg(total % 60, 2, 10, QLatin1Char('0'));
-}
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// Fades
-
-qreal HudPainter::Fade::alphaAt(QPointF point) const
-{
-    qreal distance = 0.0;
-    switch (kind) {
-        case Kind::None:
-            return 1.0;
-        case Kind::Radial:
-            distance = std::hypot(point.x() - center.x(), point.y() - center.y());
-            break;
-        case Kind::Vertical:
-            distance = std::abs(point.y() - center.y());
-            break;
-        case Kind::Horizontal:
-            distance = std::abs(point.x() - center.x());
-            break;
-    }
-    if (distance <= inner) {
-        return 1.0;
-    }
-    if (distance >= outer) {
-        return 0.0;
-    }
-    return (outer - distance) / (outer - inner);
-}
-
-QBrush HudPainter::Fade::brush(const QColor& color) const
+QBrush fadeBrush(const Fade& f, const QColor& color)
 {
     const QColor clear = withAlpha(color, 0.0);
-    switch (kind) {
-        case Kind::None:
-            break;
-        case Kind::Radial: {
-            QRadialGradient gradient(center, outer);
-            gradient.setColorAt(0.0, color);
-            gradient.setColorAt(inner / outer, color);
-            gradient.setColorAt(1.0, clear);
-            return gradient;
-        }
-        case Kind::Vertical:
-        case Kind::Horizontal: {
-            const QPointF axis = (kind == Kind::Vertical) ? QPointF(0.0, outer) : QPointF(outer, 0.0);
-            QLinearGradient gradient(center - axis, center + axis);
-            const qreal edge = (outer - inner) / (2.0 * outer);
-            gradient.setColorAt(0.0, clear);
-            gradient.setColorAt(edge, color);
-            gradient.setColorAt(1.0 - edge, color);
-            gradient.setColorAt(1.0, clear);
-            return gradient;
+    if (f.kind == Fade::Kind::Radial) {
+        QRadialGradient gradient(QPointF(f.x, f.y), f.outer);
+        gradient.setColorAt(0.0, color);
+        gradient.setColorAt(std::clamp(f.inner / f.outer, 0.0, 1.0), color);
+        gradient.setColorAt(1.0, clear);
+        return gradient;
+    }
+    const double dx = f.kind == Fade::Kind::Horizontal ? f.outer : 0.0;
+    const double dy = f.outer - dx;
+    const double edge = std::clamp((f.outer - f.inner) / (2.0 * f.outer), 0.0, 0.5);
+    QLinearGradient gradient(QPointF(f.x - dx, f.y - dy), QPointF(f.x + dx, f.y + dy));
+    gradient.setColorAt(0.0, clear);
+    gradient.setColorAt(edge, color);
+    gradient.setColorAt(1.0 - edge, color);
+    gradient.setColorAt(1.0, clear);
+    return gradient;
+}
+
+void line(QPainterPath& path, double x1, double y1, double x2, double y2)
+{
+    path.moveTo(x1, y1);
+    path.lineTo(x2, y2);
+}
+
+void circle(QPainterPath& path, double x, double y, double r)
+{
+    path.addEllipse(QPointF(x, y), r, r);
+}
+
+/// A closed shape of points
+void shape(QPainterPath& path, std::initializer_list<QPointF> points)
+{
+    bool first = true;
+    for (const QPointF& point : points) {
+        if (first) {
+            path.moveTo(point);
+            first = false;
+        } else {
+            path.lineTo(point);
         }
     }
-    return color;
+    path.closeSubpath();
 }
+
+/// Drawn from the center, turned with the horizon
+template <typename Draw>
+void turned(QPainter& p, const Layout& l, double roll, Draw draw)
+{
+    p.save();
+    p.translate(l.cx, l.cy);
+    p.rotate(-roll);
+    draw();
+    p.restore();
+}
+
+}  // namespace
 
 size_t qHash(const HudPainter::GlyphKey& key, size_t seed)
 {
-    return qHashMulti(seed, key.character, key.pixelSize, key.color, key.glow);
+    return qHashMulti(seed, key.character, key.pixelSize, key.bold, key.outline, key.color);
 }
 
 // ---------------------------------------------------------------------------
-// Frame
-
-void HudPainter::registerFont()
-{
-    static const int fontId = []() {
-        const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/B612Mono-Bold.ttf"));
-        if (id < 0) {
-            qCWarning(HudPainterLog) << "Could not load the HUD font";
-        }
-        return id;
-    }();
-    Q_UNUSED(fontId);
-}
+// The frame
 
 void HudPainter::paint(QPainter& p, const HudFrame& frame)
 {
     if (!std::isfinite(frame.width) || !std::isfinite(frame.height) || (frame.width < 1.0) || (frame.height < 1.0)) {
         return;
     }
-
-    // Anything the vehicle has not reported yet is drawn as zero, and anything absurd is held in range, rather than
-    // reaching QPainter or qRound as NaN or infinity
-    auto readout = [](double value) { return std::clamp(finiteOr(value, 0.0), -kMaxReadout, kMaxReadout); };
-    auto optional = [](double value) {
-        return std::isfinite(value) ? std::clamp(value, -kMaxReadout, kMaxReadout) : qQNaN();
-    };
-    HudFrame f = frame;
-    f.roll = wrap180(finiteOr(f.roll, 0.0));
-    f.pitch = std::clamp(finiteOr(f.pitch, 0.0), -90.0, 90.0);
-    f.heading = wrap360(finiteOr(f.heading, 0.0));
-    f.flightPathValid = f.flightPathValid && std::isfinite(f.flightPathAngle) && std::isfinite(f.drift);
-    f.flightPathAngle = std::clamp(finiteOr(f.flightPathAngle, 0.0), -90.0, 90.0);
-    f.drift = wrap180(finiteOr(f.drift, 0.0));
-    f.turnRate = readout(f.turnRate);
-    f.airspeed = optional(f.airspeed);
-    f.groundspeed = readout(f.groundspeed);
-    f.speedTrend = readout(f.speedTrend);
-    f.targetSpeed = optional(f.targetSpeed);
-    f.verticalSpeed = readout(f.verticalSpeed);
-    f.altitude = readout(f.altitude);
-    f.altitudeTrend = readout(f.altitudeTrend);
-    f.targetAltitude = optional(f.targetAltitude);
-    f.speedRange = (std::isfinite(f.speedRange) && (f.speedRange > 0.0)) ? std::min(f.speedRange, 1e6) : 12.0;
-    f.altitudeRange =
-        (std::isfinite(f.altitudeRange) && (f.altitudeRange > 0.0)) ? std::min(f.altitudeRange, 1e6) : 15.0;
-    f.distanceToHome = optional(f.distanceToHome);
-    f.wpDistance = optional(f.wpDistance);
-    f.linkQuality = std::isfinite(f.linkQuality) ? std::clamp(f.linkQuality, 0.0, 100.0) : qQNaN();
-    f.vibration = optional(f.vibration);
-    if (!f.symbolColor.isValid()) {
-        f.symbolColor = Qt::white;
-    }
-
-    _layout(f);
+    const TitanFrame t = titanFrame(frame);
+    _p = &p;
+    _l = layout(frame.width, frame.height, frame.symbolScale);
+    _taken = Taken{};
     _devicePixelRatio = p.device() ? p.device()->devicePixelRatio() : 1.0;
+    const auto live = [&t](const QColor& color) { return t.live ? color : LOST; };
+    const QColor symbol = frame.symbolColor.isValid() ? frame.symbolColor : QColor(0xF8, 0xF8, 0xF8);
+    _c = Colors{.symbol = live(symbol),
+                .target = live(TARGET),
+                .good = live(GOOD),
+                .trend = live(TREND),
+                .reference = live(REFERENCE),
+                .caution = CAUTION,
+                .warning = WARNING};
+    const bool detailed = _l.detail != Detail::Minimal;
+
+    p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
-
-    if (f.drawBackground) {
-        _drawBackground(p, f);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    if (frame.drawBackground) {
+        _background(t, frame);
     }
-    _drawPitchLadder(p, f);
-    _drawBankScale(p, f);
-    _drawHeadingTape(p, f);
-    _drawSpeedTape(p, f);
-    _drawAltitudeTape(p, f);
-    _drawWaterline(p, f);
-    _drawFlightPathMarker(p, f);
-    _drawSystems(p, f);
-    _drawBatteries(p, f);
-    _drawNavigation(p, f);
-    _drawArming(p, f);
-    _drawFlightMode(p, f);
-    _drawAlerts(p, f);
-}
-
-void HudPainter::_layout(const HudFrame& f)
-{
-    _cx = f.width / 2.0;
-    _cy = f.height / 2.0;
-    // How much is shown follows the HUD's size; the symbol scale only makes it bigger or smaller
-    const qreal size = std::min(f.height, f.width * 0.75) / 100.0;
-    _detail = (size >= 4.4) ? Detail::Full : (size >= 2.2) ? Detail::Compact : Detail::Minimal;
-    _unit = size * (std::isfinite(f.symbolScale) ? std::clamp(f.symbolScale, 0.5, 2.0) : 1.0);
-    const bool minimal = _detail == Detail::Minimal;
-    _lineWidth = std::max(1.25, 0.24 * _unit);
-    _haloWidth = std::max(1.0, 0.2 * _unit);
-    _textSize = std::max(minimal ? 7.5 : 8.5, 2.6 * _unit);
-    _smallTextSize = std::max(minimal ? 7.0 : 7.5, 2.05 * _unit);
-    _largeTextSize = std::max(minimal ? 9.0 : 10.0, 3.3 * _unit);
-    _pxPerDegree = 1.75 * _unit;
-    _tapeOffset = std::min(0.31 * f.width, 44.0 * _unit);
-    _tapeHalfHeight = std::min(0.27 * f.height, 27.0 * _unit);
-    _fieldRadius = std::max(10.0 * _unit, std::min(0.36 * f.height, _tapeOffset - 5.0 * _unit));
-    _margin = std::max(3.0, 1.6 * _unit);
-    _glow = f.drawBackground;
-    _symbol = _symbolColor(f);
-}
-
-QColor HudPainter::_symbolColor(const HudFrame& f) const
-{
-    // Without a live link the symbology keeps its color at half opacity, so stale values do not read as live
-    return f.connected ? f.symbolColor : withAlpha(f.symbolColor, 0.5);
+    _pitchLadder(t);
+    _bankScale(t);
+    // The corners first: the tapes keep clear of them
+    if (t.connected) {
+        if (detailed) {
+            _systems(t);
+        }
+        _batteries(t);
+        if (detailed) {
+            _home(t, frame.distanceUnits);
+            _targetAndArming(t, frame.distanceUnits);
+        }
+    }
+    _headingTape(t);
+    _speedTape(t, frame.speedUnits);
+    _altitudeTape(t, frame.altitudeUnits);
+    _nose();
+    _flightPath(t);
+    if (t.connected) {
+        _flightMode(t);
+        _alerts(t, blinkOn(frame.clockMs));
+    }
+    p.restore();
+    _p = nullptr;
 }
 
 // ---------------------------------------------------------------------------
 // Primitives
 
-void HudPainter::_stroke(QPainter& p, const QPainterPath& path, const QColor& color, qreal width) const
+void HudPainter::_stroke(const QPainterPath& path, const QColor& color, double width, double alpha, const Fade* fade)
 {
-    _stroke(p, path, color, width, Fade{});
+    QPainter& p = *_p;
+    const double lineWidth = width > 0.0 ? width : _l.line;
+    const auto brush = [fade](const QColor& of) { return fade ? fadeBrush(*fade, of) : QBrush(of); };
+    p.setBrush(Qt::NoBrush);
+    p.setOpacity(LINE_OUTLINE * alpha);
+    QPen outline(brush(OUTLINE), lineWidth + 2.0 * _l.outline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(outline);
+    p.drawPath(path);
+    p.setOpacity(alpha);
+    QPen pen(brush(color), lineWidth, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+    pen.setMiterLimit(MITER_LIMIT);
+    p.setPen(pen);
+    p.drawPath(path);
+    p.setOpacity(1.0);
 }
 
-void HudPainter::_stroke(QPainter& p, const QPainterPath& path, const QColor& color, qreal width,
-                         const Fade& fade) const
+void HudPainter::_fill(const QPainterPath& path, const QColor& color, double alpha)
 {
-    const qreal lineWidth = width > 0.0 ? width : _lineWidth;
+    QPainter& p = *_p;
+    QPainterPath filled = path;
+    filled.setFillRule(Qt::WindingFill);
     p.setBrush(Qt::NoBrush);
-    // A glow on the dark synthetic sky; over video a dark halo, so the line holds against bright sky and cloud
-    const QColor under = _glow ? withAlpha(color, 0.2) : withAlpha(kHalo, color.alphaF());
-    p.setPen(QPen(fade.brush(under), lineWidth + (_glow ? 2.5 : 2.0) * _haloWidth, Qt::SolidLine, Qt::RoundCap,
-                  Qt::RoundJoin));
-    p.drawPath(path);
-    p.setPen(QPen(fade.brush(color), lineWidth, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
-    p.drawPath(path);
-}
-
-void HudPainter::_fill(QPainter& p, const QPainterPath& path, const QColor& color) const
-{
-    p.setBrush(Qt::NoBrush);
-    const QColor under = _glow ? withAlpha(color, 0.2) : withAlpha(kHalo, color.alphaF());
-    p.setPen(QPen(under, (_glow ? 2.5 : 2.0) * _haloWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.drawPath(path);
+    p.setOpacity(LINE_OUTLINE * alpha);
+    p.setPen(QPen(OUTLINE, 2.0 * _l.outline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(filled);
+    p.setOpacity(alpha);
     p.setPen(Qt::NoPen);
     p.setBrush(color);
-    p.drawPath(path);
+    p.drawPath(filled);
+    p.setBrush(Qt::NoBrush);
+    p.setOpacity(1.0);
 }
 
-void HudPainter::_plate(QPainter& p, const QPainterPath& path) const
+void HudPainter::_plate(const QPainterPath& path, bool readout)
 {
-    p.setPen(Qt::NoPen);
-    p.setBrush(kPlate);
-    p.drawPath(path);
+    QPainterPath filled = path;
+    filled.setFillRule(Qt::WindingFill);
+    _p->setPen(Qt::NoPen);
+    _p->setBrush(readout ? READOUT : PLATE);
+    _p->drawPath(filled);
+    _p->setBrush(Qt::NoBrush);
 }
 
-void HudPainter::_arrow(QPainter& p, QPointF center, qreal size, double angle, const QColor& color) const
+void HudPainter::_arrow(double x, double y, double size, double angle, const QColor& color)
 {
-    // Points along angle, clockwise from straight up
-    QTransform transform;
-    transform.translate(center.x(), center.y());
-    transform.rotate(angle);
-    QPainterPath arrow;
-    arrow.moveTo(0.0, 0.5 * size);
-    arrow.lineTo(0.0, -0.5 * size);
-    arrow.moveTo(-0.32 * size, -0.14 * size);
-    arrow.lineTo(0.0, -0.5 * size);
-    arrow.lineTo(0.32 * size, -0.14 * size);
-    _stroke(p, transform.map(arrow), color);
+    const double radians = angle * std::numbers::pi / 180.0;
+    const double cos = std::cos(radians);
+    const double sin = std::sin(radians);
+    const auto at = [&](double dx, double dy) {
+        return QPointF(x + (dx * cos - dy * sin) * size, y + (dx * sin + dy * cos) * size);
+    };
+    QPainterPath path;
+    path.moveTo(at(0.0, 0.5));
+    path.lineTo(at(0.0, -0.5));
+    path.moveTo(at(-0.32, -0.14));
+    path.lineTo(at(0.0, -0.5));
+    path.lineTo(at(0.32, -0.14));
+    _stroke(path, color);
 }
 
-QRectF HudPainter::_callout(QPainter& p, qreal centerY, qreal size, const QString& text, const QColor& color,
-                            bool framed)
+double HudPainter::_advance(QChar character, int pixelSize, bool bold)
 {
-    const qreal width = _textWidth(size, text) + 2.0 * size;
-    const qreal height = 1.6 * size;
-    const QRectF rect(_cx - width / 2.0, centerY - height / 2.0, width, height);
-    QPainterPath box;
-    box.addRect(rect);
-    _plate(p, box);
-    if (framed) {
-        _stroke(p, box, color);
+    const GlyphKey key{character.unicode(), pixelSize, bold, false, 0};
+    const auto cached = _advances.constFind(key);
+    if (cached != _advances.cend()) {
+        return *cached;
     }
-    _text(p, _cx, centerY, size, text, color, Align::Center);
-    return rect;
+    if (_advances.size() > MAX_CACHED_GLYPHS) {
+        _advances.clear();
+    }
+    const qreal advance = QFontMetricsF(hudFont(pixelSize, bold)).horizontalAdvance(character);
+    _advances.insert(key, advance);
+    return advance;
 }
 
-void HudPainter::_rollingNumber(QPainter& p, const QRectF& box, double value, qreal size, const QColor& color)
+double HudPainter::measure(double size, const QString& text, bool bold)
 {
-    // An odometer that rests on the rounded value and turns over quickly around each half, the higher digits along
-    // with it while every digit below shows 9, so changes roll in without the readout sitting between two numbers
-    const double magnitude = std::min(std::abs(value), kMaxReadout);
-    const qint64 whole = static_cast<qint64>(std::floor(magnitude));
-    const double fraction = magnitude - static_cast<double>(whole);
-    double turn = std::clamp((fraction - 0.5) / kRollBand + 0.5, 0.0, 1.0);
-    if (turn < 0.001) {
-        turn = 0.0;
-    }
-    const qreal advance = _textWidth(size, QStringLiteral("0"));
-    // Far enough apart that a resting digit's neighbours stay outside the box
-    const qreal row = 1.2 * size;
-    const qreal centerY = box.center().y();
-
-    p.save();
-    p.setClipRect(box);
-    qreal x = box.right() - advance;
-    qint64 rest = whole;
-    bool lowerAllNines = true;
-    for (int position = 0; position < 12; position++) {
-        const bool beyond = (position > 0) && (rest == 0);
-        const double digitTurn = lowerAllNines ? turn : 0.0;
-        if (beyond && digitTurn <= 0.0) {
-            break;
-        }
-        const int digit = static_cast<int>(rest % 10);
-        if (!beyond) {
-            _text(p, x, centerY - digitTurn * row, size, QString::number(digit), color);
-        }
-        if (digitTurn > 0.0) {
-            const int next = beyond ? 1 : (digit + 1) % 10;
-            _text(p, x, centerY + (1.0 - digitTurn) * row, size, QString::number(next), color);
-        }
-        x -= advance;
-        if (beyond) {
-            break;
-        }
-        lowerAllNines = lowerAllNines && (digit == 9);
-        rest /= 10;
-    }
-    if (value <= -0.5) {
-        _text(p, x, centerY, size, QStringLiteral("-"), color);
-    }
-    p.restore();
-}
-
-// ---------------------------------------------------------------------------
-// Text
-
-qreal HudPainter::_textWidth(qreal size, const QString& text)
-{
-    const int pixelSize = qMax(1, qRound(size));
-    qreal width = 0.0;
+    const int pixelSize = pixels(size);
+    double width = 0.0;
     for (const QChar character : text) {
-        width += _glyph(character, pixelSize, _symbol, _devicePixelRatio).advance;
+        width += _advance(character, pixelSize, bold);
     }
     return width;
 }
 
-const HudPainter::Glyph& HudPainter::_glyph(QChar character, int pixelSize, const QColor& color, qreal devicePixelRatio)
+const HudPainter::Glyph& HudPainter::_glyph(QChar character, int pixelSize, bool bold, bool outline,
+                                            const QColor& color)
 {
-    if ((devicePixelRatio != _glyphsDevicePixelRatio) || (_glyphs.size() > kMaxCachedGlyphs)) {
+    if ((_devicePixelRatio != _glyphsDevicePixelRatio) || (_glyphs.size() > MAX_CACHED_GLYPHS)) {
         _glyphs.clear();
-        _glyphsDevicePixelRatio = devicePixelRatio;
+        _glyphsDevicePixelRatio = _devicePixelRatio;
     }
-    const GlyphKey key{character.unicode(), pixelSize, color.rgba(), _glow};
+    const GlyphKey key{character.unicode(), pixelSize, bold, outline, outline ? 0 : color.rgba()};
     const auto cached = _glyphs.constFind(key);
     if (cached != _glyphs.cend()) {
         return *cached;
     }
 
-    QFont font(kFontFamily);
-    font.setPixelSize(pixelSize);
-    font.setBold(true);
-    const QFontMetricsF metrics(font);
     Glyph glyph;
-    glyph.advance = metrics.horizontalAdvance(character);
-
     QPainterPath path;
-    path.addText(0.0, 0.0, font, QString(character));
+    path.addText(0.0, 0.0, hudFont(pixelSize, bold), QString(character));
     if (!path.isEmpty()) {
-        const qreal halo = std::max(1.0, 0.075 * pixelSize) * (_glow ? 1.25 : 1.0);
-        const QRectF bounds = path.boundingRect().adjusted(-halo, -halo, halo, halo);
-        const QRect pixels =
-            QRectF(bounds.topLeft() * devicePixelRatio, bounds.size() * devicePixelRatio).toAlignedRect();
-        glyph.image = QImage(pixels.size(), QImage::Format_ARGB32_Premultiplied);
+        // Canvas's strokeText: a line twice this wide along the glyph's edge, under the fill
+        const double halo = outline ? std::max(1.0, 0.065 * pixelSize) : 0.0;
+        const QRectF bounds = path.boundingRect().adjusted(-halo - 1.0, -halo - 1.0, halo + 1.0, halo + 1.0);
+        const qreal ratio = _devicePixelRatio;
+        const QRect area = QRectF(bounds.topLeft() * ratio, bounds.size() * ratio).toAlignedRect();
+        glyph.image = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
         glyph.image.fill(Qt::transparent);
         QPainter painter(&glyph.image);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.translate(-pixels.topLeft());
-        painter.scale(devicePixelRatio, devicePixelRatio);
-        const QColor haloColor = _glow ? withAlpha(color, 0.25) : withAlpha(kHalo, 1.25 * color.alphaF());
-        painter.strokePath(path, QPen(haloColor, 2.0 * halo, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.fillPath(path, color);
+        painter.translate(-area.topLeft());
+        painter.scale(ratio, ratio);
+        if (outline) {
+            painter.strokePath(path, QPen(OUTLINE, 2.0 * halo, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        } else {
+            painter.fillPath(path, color);
+        }
         painter.end();
-        glyph.image.setDevicePixelRatio(devicePixelRatio);
-        glyph.origin = QPointF(pixels.left() / devicePixelRatio, pixels.top() / devicePixelRatio);
+        glyph.image.setDevicePixelRatio(ratio);
+        glyph.origin = QPointF(area.left() / ratio, area.top() / ratio);
     }
     return *_glyphs.insert(key, glyph);
 }
 
-qreal HudPainter::_text(QPainter& p, qreal x, qreal y, qreal size, const QString& text, const QColor& color,
-                        Align align)
+double HudPainter::_text(double x, double y, double size, const QString& text, const QColor& color, Align align,
+                         bool bold, double alpha)
 {
-    if (text.isEmpty() || (size < 1.0)) {
+    if (text.isEmpty() || (size < 1.0) || (alpha <= 0.0)) {
         return 0.0;
     }
-    const int pixelSize = qMax(1, qRound(size));
-    const qreal width = _textWidth(size, text);
-    qreal pen = x;
-    if (align == Align::Center) {
-        pen -= width / 2.0;
-    } else if (align == Align::Right) {
-        pen -= width;
-    }
-    // Centred on y by the height of the digits and capitals
-    const qreal baseline = y + 0.36 * pixelSize;
+    QPainter& p = *_p;
+    const int pixelSize = pixels(size);
+    const double width = measure(size, text, bold);
+    const double start = align == Align::Center ? x - width / 2.0 : align == Align::Right ? x - width : x;
+    const double baseline = y + 0.36 * pixelSize;
     const QTransform device = p.deviceTransform();
+    // On whole device pixels where nothing turns the text, so each glyph is copied rather than resampled
     const bool snap = device.type() <= QTransform::TxScale;
     const QTransform toLogical = device.inverted();
-    for (const QChar character : text) {
-        const Glyph& glyph = _glyph(character, pixelSize, color, _devicePixelRatio);
-        if (!glyph.image.isNull()) {
-            QPointF topLeft = QPointF(pen, baseline) + glyph.origin;
-            if (snap) {
-                // On whole device pixels, so the glyph is copied rather than resampled
-                const QPointF pixel = device.map(topLeft);
-                topLeft = toLogical.map(QPointF(std::round(pixel.x()), std::round(pixel.y())));
+    p.setOpacity(std::min(alpha, 1.0));
+    // Canvas strokes the whole text and then fills it: every outline, then every glyph
+    for (const bool outline : {true, false}) {
+        double pen = start;
+        for (const QChar character : text) {
+            const Glyph& glyph = _glyph(character, pixelSize, bold, outline, color);
+            if (!glyph.image.isNull()) {
+                QPointF topLeft = QPointF(pen, baseline) + glyph.origin;
+                if (snap) {
+                    const QPointF pixel = device.map(topLeft);
+                    topLeft = toLogical.map(QPointF(std::round(pixel.x()), std::round(pixel.y())));
+                }
+                p.drawImage(topLeft, glyph.image);
             }
-            p.drawImage(topLeft, glyph.image);
+            pen += _advance(character, pixelSize, bold);
         }
-        pen += glyph.advance;
     }
+    p.setOpacity(1.0);
     return width;
 }
 
-QString HudPainter::_formatDistance(double distance, const HudFrame& f) const
+void HudPainter::_fadedText(const Fade& fade, double x, double y, const QString& text, Align align)
 {
-    if (f.distanceUnits == QLatin1String("m") && distance >= 1000.0) {
-        return QStringLiteral("%1km").arg(distance / 1000.0, 0, 'f', 1);
-    }
-    if (f.distanceUnits == QLatin1String("ft") && distance >= 5280.0) {
-        return QStringLiteral("%1mi").arg(distance / 5280.0, 0, 'f', 1);
-    }
-    return QStringLiteral("%1%2").arg(qRound64(distance)).arg(f.distanceUnits);
+    _text(x, y, _l.small, text, _c.symbol, align, false, fade.alphaAt(x, y));
 }
 
 // ---------------------------------------------------------------------------
-// Synthetic vision
+// The attitude
 
-void HudPainter::_drawBackground(QPainter& p, const HudFrame& f) const
+void HudPainter::_background(const TitanFrame& t, const HudFrame& f)
 {
-    const qreal reach = std::hypot(f.width, f.height);
-    const qreal horizonY = f.pitch * _pxPerDegree;
+    QPainter& p = *_p;
+    const double reach = std::hypot(_l.W, _l.H);
+    const double half = reach / 2.0 + 2.0;
+    const double y = t.pitch * _l.ppd;
+    const double extent = std::max(_l.H, half);
+    turned(p, _l, t.roll, [&]() {
+        const auto fill = [&](double from, double to, const QColor& a, const QColor& b, double seen, double until) {
+            QLinearGradient shade(0.0, from, 0.0, std::max(from + 1.0, to));
+            shade.setColorAt(0.0, a);
+            shade.setColorAt(1.0, b);
+            p.fillRect(QRectF(-half, seen, 2.0 * half, until - seen), shade);
+        };
+        const double horizon = std::clamp(y, -half, half);
+        // The sky reaches under the ground's smoothed edge
+        fill(-extent, y, SKY_TOP, SKY_BOTTOM, -half, horizon + 1.0);
+        fill(y, extent, GROUND_TOP, GROUND_BOTTOM, horizon, half);
 
-    p.save();
-    p.translate(_cx, _cy);
-    p.rotate(-f.roll);
-    p.setPen(Qt::NoPen);
-
-    QLinearGradient sky(0.0, horizonY - 0.75 * f.height, 0.0, horizonY);
-    sky.setColorAt(0.0, kSkyZenith);
-    sky.setColorAt(1.0, kSkyHorizon);
-    p.fillRect(QRectF(-reach, horizonY - 2.0 * reach, 2.0 * reach, 2.0 * reach), sky);
-
-    QLinearGradient ground(0.0, horizonY, 0.0, horizonY + 0.75 * f.height);
-    ground.setColorAt(0.0, kGroundHorizon);
-    ground.setColorAt(1.0, kGroundNadir);
-    p.fillRect(QRectF(-reach, horizonY, 2.0 * reach, 2.0 * reach), ground);
-
-    _drawGroundGrid(p, f, horizonY);
-
-    // A thin band of light along the horizon
-    const QColor symbol = _symbolColor(f);
-    const qreal band = 2.5 * _unit;
-    QLinearGradient glow(0.0, horizonY - band, 0.0, horizonY + band);
-    glow.setColorAt(0.0, withAlpha(symbol, 0.0));
-    glow.setColorAt(0.5, withAlpha(symbol, 0.3));
-    glow.setColorAt(1.0, withAlpha(symbol, 0.0));
-    p.fillRect(QRectF(-reach, horizonY - band, 2.0 * reach, 2.0 * band), glow);
-    p.setPen(QPen(withAlpha(symbol, 0.55), 1.0));
-    p.drawLine(QPointF(-reach, horizonY), QPointF(reach, horizonY));
-    p.restore();
-}
-
-void HudPainter::_drawGroundGrid(QPainter& p, const HudFrame& f, qreal horizonY) const
-{
-    if (!std::isfinite(f.northMeters) || !std::isfinite(f.eastMeters) || (std::abs(f.northMeters) > kMaxReadout) ||
-        (std::abs(f.eastMeters) > kMaxReadout)) {
-        return;
-    }
-
-    // A grid fixed to the ground under the vehicle, in the ladder's projection, so it slides by as the vehicle flies.
-    // Its spacing doubles with height, the lines about to go fading out first so nothing pops.
-    const double height = std::clamp(finiteOr(f.heightMeters, 0.0), 3.0, 50000.0);
-    const double level = std::log2(height * 0.8);
-    const double spacing = std::exp2(std::floor(level));
-    const double oddAlpha = 1.0 - (level - std::floor(level));
-    const double reach = 14.0 * height;
-    const int lineCount = static_cast<int>(std::ceil(reach / spacing));
-    constexpr int kSamples = 40;
-
-    auto project = [&](double north, double east, bool& visible) {
-        const double azimuth = qRadiansToDegrees(std::atan2(east, north));
-        const double relative = wrap180(azimuth - f.heading);
-        visible = std::abs(relative) < 100.0;
-        const double elevation = -qRadiansToDegrees(std::atan2(height, std::hypot(north, east)));
-        return QPointF(relative * _pxPerDegree, (f.pitch - elevation) * _pxPerDegree);
-    };
-
-    QPainterPath even;
-    QPainterPath odd;
-    for (const bool northSouth : {true, false}) {
-        const double position = northSouth ? f.eastMeters : f.northMeters;
-        const qint64 base = static_cast<qint64>(std::floor(position / spacing));
-        for (int k = -lineCount; k <= lineCount; k++) {
-            const qint64 index = base + k;
-            const double offset = static_cast<double>(index) * spacing - position;
-            if (std::abs(offset) > reach) {
+        // The grid on the ground, in the HUD's color, brighter on a large HUD
+        const GroundGrid grid =
+            groundGrid(_l.H, _l.ppd, t.pitch, t.heading, f.northMeters, f.eastMeters, f.heightMeters);
+        const double weight = std::clamp(0.12 * _l.unit, 1.0, 2.0);
+        p.setBrush(Qt::NoBrush);
+        QPen gridPen(_c.symbol, 1.0, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+        gridPen.setMiterLimit(MITER_LIMIT);
+        p.setPen(gridPen);
+        for (size_t i = 0; i < grid.paths.size(); i++) {
+            if (grid.paths[i].isEmpty()) {
                 continue;
             }
-            QPainterPath& path = (index % 2 == 0) ? even : odd;
-            bool drawing = false;
-            for (int i = 0; i <= kSamples; i++) {
-                // Denser near the vehicle, where the lines sweep fastest
-                const double t = 2.0 * i / kSamples - 1.0;
-                const double along = reach * t * std::abs(t);
-                bool visible = false;
-                const QPointF point = northSouth ? project(along, offset, visible) : project(offset, along, visible);
-                if (!visible) {
-                    drawing = false;
-                    continue;
-                }
-                if (drawing) {
-                    path.lineTo(point);
-                } else {
-                    path.moveTo(point);
-                    drawing = true;
-                }
-            }
+            const auto step = static_cast<int>(i % (GRID_STEPS + 1));
+            p.setOpacity(0.3 * weight * (step == GRID_STEPS ? 1.0 : (step + 0.5) / GRID_STEPS) *
+                         (i > GRID_STEPS ? grid.odd : 1.0));
+            p.drawPath(grid.paths[i]);
         }
-    }
+        p.setOpacity(1.0);
 
-    const QColor symbol = _symbolColor(f);
-    QLinearGradient fade(0.0, horizonY, 0.0, horizonY + 0.4 * f.height);
-    fade.setColorAt(0.0, withAlpha(symbol, 0.0));
-    fade.setColorAt(1.0, withAlpha(symbol, 0.3));
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QBrush(fade), std::max(1.0, 0.12 * _unit)));
-    p.drawPath(even);
-    p.setOpacity(oddAlpha);
-    p.drawPath(odd);
-    p.setOpacity(1.0);
+        // A thin band of light along the horizon
+        const double band = 2.5 * _l.unit;
+        QLinearGradient glow(0.0, y - band, 0.0, y + band);
+        glow.setColorAt(0.0, withAlpha(_c.symbol, 0.0));
+        glow.setColorAt(0.5, withAlpha(_c.symbol, 0x4d / 255.0));
+        glow.setColorAt(1.0, withAlpha(_c.symbol, 0.0));
+        p.fillRect(QRectF(-reach, y - band, 2.0 * reach, 2.0 * band), glow);
+        p.setOpacity(0.55);
+        p.setPen(QPen(_c.symbol, 1.0, Qt::SolidLine, Qt::FlatCap));
+        p.drawLine(QPointF(-reach, y), QPointF(reach, y));
+        p.setOpacity(1.0);
+    });
 }
 
-// ---------------------------------------------------------------------------
-// Attitude
-
-void HudPainter::_drawPitchLadder(QPainter& p, const HudFrame& f)
+void HudPainter::_pitchLadder(const TitanFrame& t)
 {
-    const QColor color = _symbolColor(f);
-    const Fade fade{Fade::Kind::Radial, QPointF(0.0, 0.0), 0.68 * _fieldRadius, _fieldRadius};
-    const qreal gap = 4.2 * _unit;
-    const qreal tick = 0.9 * _unit;
-
-    p.save();
-    p.translate(_cx, _cy);
-    p.rotate(-f.roll);
-
-    QPainterPath horizon;
-    QPainterPath rungs;
+    const double u = _l.unit;
+    const Fade fade{Fade::Kind::Radial, 0.0, 0.0, 0.68 * _l.field, _l.field};
+    const double gap = 4.2 * u;
+    const double tick = 0.9 * u;
 
     struct Label
     {
-        QPointF position;
+        double x;
+        double y;
         QString text;
         Align align;
     };
 
-    QList<Label> labels;
-    for (int angle = -90; angle <= 90; angle += 5) {
-        const qreal y = (f.pitch - angle) * _pxPerDegree;
-        if (std::abs(y) > _fieldRadius) {
-            continue;
+    turned(*_p, _l, t.roll, [&]() {
+        const auto at = [&](int deg) { return (t.pitch - deg) * _l.ppd; };
+        QList<int> seen;
+        for (int deg = -90; deg <= 90; deg += 5) {
+            if (std::abs(at(deg)) <= _l.field) {
+                seen.append(deg);
+            }
         }
-        if (angle == 0) {
-            horizon.moveTo(-_fieldRadius, y);
-            horizon.lineTo(-gap, y);
-            horizon.moveTo(gap, y);
-            horizon.lineTo(_fieldRadius, y);
-            continue;
+        if (seen.contains(0)) {
+            QPainterPath horizon;
+            for (const double s : {-1.0, 1.0}) {
+                line(horizon, s * _l.field, at(0), s * gap, at(0));
+            }
+            _stroke(horizon, _c.symbol, 1.25 * _l.line, 1.0, &fade);
         }
-        if (std::abs(angle) == 90) {
-            // Zenith and nadir
-            const qreal r = 1.2 * _unit;
-            rungs.addEllipse(QPointF(0.0, y), r, r);
-            const qreal d = (angle > 0 ? 0.35 : 0.7) * r;
-            rungs.moveTo(-d, y - d);
-            rungs.lineTo(d, y + d);
-            rungs.moveTo(d, y - d);
-            rungs.lineTo(-d, y + d);
-            continue;
-        }
-
-        if (angle % 10 != 0) {
-            // Five-degree marks: short, plain, and only with room for them
-            if (_detail != Detail::Full) {
+        QList<Label> labels;
+        QPainterPath rungs;
+        for (const int deg : seen) {
+            const double y = at(deg);
+            if (deg == 0) {
                 continue;
             }
-            for (const qreal side : {-1.0, 1.0}) {
-                const qreal length = 2.2 * _unit;
-                if (angle > 0) {
-                    rungs.moveTo(side * gap, y);
-                    rungs.lineTo(side * (gap + length), y);
+            if (std::abs(deg) == 90) {
+                // Zenith and nadir
+                const double r = 1.2 * u;
+                const double d = (deg > 0 ? 0.35 : 0.7) * r;
+                circle(rungs, 0.0, y, r);
+                line(rungs, -d, y - d, d, y + d);
+                line(rungs, d, y - d, -d, y + d);
+                continue;
+            }
+            for (const double s : {-1.0, 1.0}) {
+                if (deg % 10 != 0) {
+                    // Short and plain, and only with room for them
+                    if (_l.detail != Detail::Full) {
+                        continue;
+                    }
+                    const double length = 2.2 * u;
+                    if (deg > 0) {
+                        line(rungs, s * gap, y, s * (gap + length), y);
+                    } else {
+                        line(rungs, s * gap, y, s * (gap + 0.4 * length), y);
+                        line(rungs, s * (gap + 0.6 * length), y, s * (gap + length), y);
+                    }
+                    continue;
+                }
+                // Climb lines are solid; dive lines are dashed and bent by half their angle, their ends toward the
+                // horizon
+                const double length = 7.0 * u;
+                const double bend = deg < 0 ? (-deg / 2.0) * (std::numbers::pi / 180.0) : 0.0;
+                const double toward = deg > 0 ? 1.0 : -1.0;
+                const double dx = s * std::cos(bend);
+                const double dy = -std::sin(bend);
+                const double x = s * gap;
+                const double outX = x + dx * length;
+                const double outY = y + dy * length;
+                if (deg > 0) {
+                    line(rungs, x, y, outX, outY);
                 } else {
-                    rungs.moveTo(side * gap, y);
-                    rungs.lineTo(side * (gap + 0.4 * length), y);
-                    rungs.moveTo(side * (gap + 0.6 * length), y);
-                    rungs.lineTo(side * (gap + length), y);
+                    const double dash = length / 4.2;
+                    for (int i = 0; i < 3; i++) {
+                        line(rungs, x + dx * i * 1.6 * dash, y + dy * i * 1.6 * dash, x + dx * (i * 1.6 + 1.0) * dash,
+                             y + dy * (i * 1.6 + 1.0) * dash);
+                    }
                 }
-            }
-            continue;
-        }
-
-        const qreal length = 7.0 * _unit;
-        // Climb lines are solid; dive lines are dashed and bent by half the pitch angle, ends toward the horizon
-        const double bend = angle < 0 ? qDegreesToRadians(-angle / 2.0) : 0.0;
-        const qreal towardHorizon = angle > 0 ? 1.0 : -1.0;
-        for (const qreal side : {-1.0, 1.0}) {
-            const QPointF inner(side * gap, y);
-            const QPointF direction(side * std::cos(bend), -std::sin(bend));
-            const QPointF outer = inner + direction * length;
-            const QPointF tickEnd = outer + QPointF(0.0, towardHorizon * tick);
-            if (angle > 0) {
-                rungs.moveTo(inner);
-                rungs.lineTo(outer);
-                rungs.lineTo(tickEnd);
-            } else {
-                const qreal dash = length / 4.2;
-                for (int i = 0; i < 3; i++) {
-                    const qreal start = i * 1.6 * dash;
-                    rungs.moveTo(inner + direction * start);
-                    rungs.lineTo(inner + direction * (start + dash));
-                }
-                rungs.lineTo(tickEnd);
-            }
-            if (_detail != Detail::Minimal) {
-                const QPointF at = outer + direction * (0.8 * _unit) + QPointF(0.0, towardHorizon * tick * 0.5);
-                labels.append({at, QString::number(angle), side < 0 ? Align::Right : Align::Left});
+                rungs.lineTo(outX, outY + toward * tick);
+                labels.append({outX + dx * 0.8 * u, outY + dy * 0.8 * u + toward * tick * 0.5, QString::number(deg),
+                               s < 0.0 ? Align::Right : Align::Left});
             }
         }
-    }
-    _stroke(p, horizon, color, 1.25 * _lineWidth, fade);
-    _stroke(p, rungs, color, 0.0, fade);
-    for (const Label& label : labels) {
-        p.setOpacity(fade.alphaAt(label.position));
-        _text(p, label.position.x(), label.position.y(), _smallTextSize, label.text, color, label.align);
-    }
-    p.setOpacity(1.0);
-    p.restore();
+        _stroke(rungs, _c.symbol, 0.0, 1.0, &fade);
+        if (_l.detail != Detail::Minimal) {
+            for (const Label& label : labels) {
+                _fadedText(fade, label.x, label.y, label.text, label.align);
+            }
+        }
+    });
 }
 
-void HudPainter::_drawBankScale(QPainter& p, const HudFrame& f) const
+void HudPainter::_bankScale(const TitanFrame& t)
 {
-    const QColor color = _symbolColor(f);
-    const qreal r = _fieldRadius;
-    const QPointF center(_cx, _cy);
-    auto along = [](double degrees) {
-        // From straight down, toward the right for positive angles
-        const double radians = qDegreesToRadians(degrees);
+    const double cx = _l.cx;
+    const double cy = _l.cy;
+    const double u = _l.unit;
+    const double r = _l.field;
+    // From straight down, toward the right for a positive angle
+    const auto along = [](double deg) {
+        const double radians = deg * std::numbers::pi / 180.0;
         return QPointF(std::sin(radians), std::cos(radians));
     };
-
     QPainterPath scale;
-    const QRectF circle(_cx - r, _cy - r, 2.0 * r, 2.0 * r);
-    scale.arcMoveTo(circle, 210.0);
-    scale.arcTo(circle, 210.0, 120.0);
-    for (const int angle : {-60, -45, -30, -20, -10, 10, 20, 30, 45, 60}) {
-        const qreal length = (std::abs(angle) % 30 == 0) ? 1.7 * _unit : 0.9 * _unit;
-        scale.moveTo(center + along(angle) * r);
-        scale.lineTo(center + along(angle) * (r + length));
+    const QPointF start = along(60.0);
+    scale.moveTo(cx + start.x() * r, cy + start.y() * r);
+    scale.arcTo(QRectF(cx - r, cy - r, 2.0 * r, 2.0 * r), -30.0, -120.0);
+    for (const int deg : {-60, -45, -30, -20, -10, 10, 20, 30, 45, 60}) {
+        const QPointF a = along(deg);
+        const double out = r + ((deg % 30) != 0 ? 0.9 : 1.7) * u;
+        line(scale, cx + a.x() * r, cy + a.y() * r, cx + a.x() * out, cy + a.y() * out);
     }
-    // Fixed reference under the scale's zero
-    scale.moveTo(_cx, _cy + r + 0.25 * _unit);
-    scale.lineTo(_cx - 0.7 * _unit, _cy + r + 1.5 * _unit);
-    scale.lineTo(_cx + 0.7 * _unit, _cy + r + 1.5 * _unit);
-    scale.closeSubpath();
-    _stroke(p, scale, color);
+    shape(scale, {QPointF(cx, cy + r + 0.25 * u), QPointF(cx - 0.7 * u, cy + r + 1.5 * u),
+                  QPointF(cx + 0.7 * u, cy + r + 1.5 * u)});
+    _stroke(scale, _c.symbol);
 
-    // The pointer turns with the horizon
-    const QPointF direction = along(f.roll);
-    const QPointF across(direction.y(), -direction.x());
-    const QPointF tip = center + direction * (r - 0.25 * _unit);
-    const QPointF back = center + direction * (r - 1.7 * _unit);
+    // Bigger past 45 degrees
+    const QPointF a = along(t.roll);
+    const double size = std::abs(t.roll) > 45.0 ? 1.3 : 1.0;
+    const double tip = r - 0.25 * u;
+    const double back = r - size * 1.7 * u;
+    const double across = size * 0.8 * u;
     QPainterPath pointer;
-    pointer.moveTo(tip);
-    pointer.lineTo(back + across * (0.8 * _unit));
-    pointer.lineTo(back - across * (0.8 * _unit));
-    pointer.closeSubpath();
-    _fill(p, pointer, std::abs(f.roll) > 45.0 ? kCaution : color);
+    shape(pointer, {QPointF(cx + a.x() * tip, cy + a.y() * tip),
+                    QPointF(cx + a.x() * back + a.y() * across, cy + a.y() * back - a.x() * across),
+                    QPointF(cx + a.x() * back - a.y() * across, cy + a.y() * back + a.x() * across)});
+    _fill(pointer, _c.reference);
 }
 
-void HudPainter::_drawWaterline(QPainter& p, const HudFrame& f) const
+void HudPainter::_nose()
 {
-    // The nose: where the camera and the airframe point
-    const qreal u = _unit;
-    QPainterPath w;
-    w.moveTo(_cx - 3.4 * u, _cy);
-    w.lineTo(_cx - 1.7 * u, _cy);
-    w.lineTo(_cx - 0.85 * u, _cy + 1.3 * u);
-    w.lineTo(_cx, _cy);
-    w.lineTo(_cx + 0.85 * u, _cy + 1.3 * u);
-    w.lineTo(_cx + 1.7 * u, _cy);
-    w.lineTo(_cx + 3.4 * u, _cy);
-    _stroke(p, w, _symbolColor(f));
+    // Where the airframe points. It never moves, and is red with a link or without: it is no value
+    const double u = _l.unit;
+    QPainterPath path;
+    path.moveTo(_l.cx - 3.8 * u, _l.cy);
+    for (const QPointF& point : {QPointF(-1.9, 0.0), QPointF(-0.95, 1.4), QPointF(0.0, 0.0), QPointF(0.95, 1.4),
+                                 QPointF(1.9, 0.0), QPointF(3.8, 0.0)}) {
+        path.lineTo(_l.cx + point.x() * u, _l.cy + point.y() * u);
+    }
+    _stroke(path, REFERENCE, 1.5 * _l.line);
 }
 
-void HudPainter::_drawFlightPathMarker(QPainter& p, const HudFrame& f) const
+void HudPainter::_flightPath(const TitanFrame& t)
 {
-    if (!f.flightPathValid) {
-        return;
+    // Where it goes through the air: down from the nose by the angle of attack, right by the sideslip, held at the edge
+    // of the field and crossed out past it
+    const double u = _l.unit;
+    const double far = std::hypot(t.ssa, t.aoa) * _l.ppd;
+    const double limit = _l.field - 3.0 * u;
+    const double held = far > limit ? limit / far : 1.0;
+    const double x = _l.cx + t.ssa * _l.ppd * held;
+    const double y = _l.cy + t.aoa * _l.ppd * held;
+    const double r = 1.5 * u;
+    QPainterPath path;
+    circle(path, x, y, r);
+    line(path, x - 2.0 * r, y, x - r, y);
+    line(path, x + r, y, x + 2.0 * r, y);
+    line(path, x, y - r, x, y - 2.0 * r);
+    if (held != 1.0) {
+        const double d = 0.7 * r;
+        line(path, x - d, y - d, x + d, y + d);
+        line(path, x + d, y - d, x - d, y + d);
     }
-    // Where the vehicle is actually going, on the ladder's frame: across by the drift, up by the climb angle
-    QTransform roll;
-    roll.rotate(-f.roll);
-    QPointF offset = roll.map(QPointF(f.drift * _pxPerDegree, (f.pitch - f.flightPathAngle) * _pxPerDegree));
-    const qreal limit = _fieldRadius - 3.0 * _unit;
-    const qreal distance = std::hypot(offset.x(), offset.y());
-    const bool limited = distance > limit;
-    if (limited) {
-        offset *= limit / distance;
-    }
-
-    const QPointF c = QPointF(_cx, _cy) + offset;
-    const qreal r = 1.05 * _unit;
-    QPainterPath marker;
-    marker.addEllipse(c, r, r);
-    marker.moveTo(c.x() - r - 1.9 * _unit, c.y());
-    marker.lineTo(c.x() - r, c.y());
-    marker.moveTo(c.x() + r, c.y());
-    marker.lineTo(c.x() + r + 1.9 * _unit, c.y());
-    marker.moveTo(c.x(), c.y() - r);
-    marker.lineTo(c.x(), c.y() - r - 1.2 * _unit);
-    if (limited) {
-        // Off the field of view: held at its edge and crossed out
-        const qreal d = 0.7 * r;
-        marker.moveTo(c.x() - d, c.y() - d);
-        marker.lineTo(c.x() + d, c.y() + d);
-        marker.moveTo(c.x() + d, c.y() - d);
-        marker.lineTo(c.x() - d, c.y() + d);
-    }
-    _stroke(p, marker, _symbolColor(f), 1.15 * _lineWidth);
+    _stroke(path, _c.reference, 1.15 * _l.line);
 }
 
 // ---------------------------------------------------------------------------
-// Heading
+// The tapes
 
-void HudPainter::_drawHeadingTape(QPainter& p, const HudFrame& f)
+void HudPainter::_headingTape(const TitanFrame& t)
 {
-    const QColor color = _symbolColor(f);
-    const qreal halfWidth = std::max(10.0 * _unit, std::min(0.27 * f.width, _tapeOffset - 6.0 * _unit));
-    const qreal pxPerDegree = halfWidth / kHeadingHalfRange;
-    const Fade fade{Fade::Kind::Horizontal, QPointF(_cx, 0.0), 0.7 * halfWidth, halfWidth};
-    const double heading = f.heading;
-    const qreal labelY = _margin + 0.5 * _smallTextSize + 0.2 * _unit;
-    const qreal baseY = labelY + 0.6 * _smallTextSize + 1.5 * _unit;
-    auto xFor = [&](double bearing) {
-        return _cx + std::clamp(wrap180(bearing - heading), -kHeadingHalfRange, kHeadingHalfRange) * pxPerDegree;
+    const double cx = _l.cx;
+    const double u = _l.unit;
+    const double small = _l.small;
+    const double large = _l.large;
+    // Clear of the rows in the corners
+    double room = std::min(0.27 * _l.W, _l.tapeOffset - 6.0 * u);
+    if (_taken.leftHead) {
+        room = std::min(room, cx - _taken.leftHead->right - 1.5 * u);
+    }
+    if (_taken.rightHead) {
+        room = std::min(room, _taken.rightHead->left - cx - 1.5 * u);
+    }
+    const double half = std::max(10.0 * u, room);
+    const double px = half / HEADING_RANGE;
+    const Fade fade{Fade::Kind::Horizontal, cx, 0.0, 0.7 * half, half};
+    const double labelY = _l.margin + 0.5 * small + 0.2 * u;
+    const double baseY = labelY + 0.6 * small + 1.5 * u;
+    const auto at = [&](double bearing) {
+        const HeadingOff off = headingOff(bearing, t.heading);
+        return std::pair<double, int>(cx + std::clamp(off.off, -HEADING_RANGE, HEADING_RANGE) * px, off.held);
     };
 
-    // The readout sits on the tape's centre, over the marks it would hide, its caret on the base line
-    const QString text = QStringLiteral("%1").arg(qRound(heading) % 360, 3, 10, QLatin1Char('0'));
-    const qreal boxHalfWidth = (_textWidth(_largeTextSize, text) + 1.6 * _unit) / 2.0;
-    const qreal boxHeight = 1.3 * _largeTextSize;
-    const qreal boxTop = labelY - 0.65 * _largeTextSize;
-    const qreal boxBottom = boxTop + boxHeight;
-
+    // The readout is on the tape's center, over the marks it would hide
+    const QString text =
+        QStringLiteral("%1").arg(static_cast<qint64>(roundAway(t.heading)) % 360, 3, 10, QLatin1Char('0'));
+    const double boxHalf = (measure(large, text) + 1.6 * u) / 2.0;
+    const double top = labelY - 0.65 * large;
+    const double bottom = top + 1.3 * large;
+    const int step = (10.0 * px >= 2.4 * measure(small, QStringLiteral("00"))) ? 10 : 30;
+    QList<HeadingMark> marks;
+    for (const HeadingMark& mark : headingMarks(t.heading)) {
+        if (std::abs(mark.off * px) >= boxHalf + 0.4 * u) {
+            marks.append(mark);
+        }
+    }
     QPainterPath ticks;
-    const bool labelled = _detail != Detail::Minimal;
-    const int labelStep = (10.0 * pxPerDegree >= 2.4 * _textWidth(_smallTextSize, QStringLiteral("00"))) ? 10 : 30;
-    const int first = static_cast<int>(std::ceil((heading - kHeadingHalfRange) / 5.0)) * 5;
-    for (int degrees = first; degrees <= heading + kHeadingHalfRange; degrees += 5) {
-        const qreal x = _cx + (degrees - heading) * pxPerDegree;
-        if (std::abs(x - _cx) < boxHalfWidth + 0.4 * _unit) {
-            continue;
-        }
-        const int wrapped = ((degrees % 360) + 360) % 360;
-        ticks.moveTo(x, baseY);
-        ticks.lineTo(x, baseY - ((wrapped % 10 == 0) ? 1.4 : 0.7) * _unit);
-        if (labelled && (wrapped % labelStep == 0) && (std::abs(x - _cx) > boxHalfWidth + 0.8 * _smallTextSize)) {
-            static const QStringList cardinals = {QStringLiteral("N"), QStringLiteral("E"), QStringLiteral("S"),
-                                                  QStringLiteral("W")};
-            const QString label = (wrapped % 90 == 0) ? cardinals.at(wrapped / 90)
-                                                      : QStringLiteral("%1").arg(wrapped / 10, 2, 10, QLatin1Char('0'));
-            p.setOpacity(fade.alphaAt(QPointF(x, labelY)));
-            _text(p, x, labelY, _smallTextSize, label, color, Align::Center);
+    for (const HeadingMark& mark : marks) {
+        line(ticks, cx + mark.off * px, baseY, cx + mark.off * px, baseY - ((mark.deg % 10) != 0 ? 0.7 : 1.4) * u);
+    }
+    _stroke(ticks, _c.symbol, 0.0, 1.0, &fade);
+    if (_l.detail != Detail::Minimal) {
+        static const QStringList cardinals = {QStringLiteral("N"), QStringLiteral("E"), QStringLiteral("S"),
+                                              QStringLiteral("W")};
+        for (const HeadingMark& mark : marks) {
+            if (((mark.deg % step) != 0) || (std::abs(mark.off * px) <= boxHalf + 0.8 * small)) {
+                continue;
+            }
+            const QString label = (mark.deg % 90) != 0
+                                      ? QStringLiteral("%1").arg(mark.deg / 10, 2, 10, QLatin1Char('0'))
+                                      : cardinals.at(mark.deg / 90);
+            _fadedText(fade, cx + mark.off * px, labelY, label, Align::Center);
         }
     }
-    p.setOpacity(1.0);
-    _stroke(p, ticks, color, 0.0, fade);
 
-    // Where the heading will be in a few seconds at this turn rate
-    const double turn = std::clamp(f.turnRate * kTurnTrendSeconds, -kHeadingHalfRange, kHeadingHalfRange);
-    if (std::abs(turn) * pxPerDegree > boxHalfWidth) {
-        const qreal end = _cx + turn * pxPerDegree;
+    // Where the heading will be at this rate of turn
+    if (std::abs(t.turn) * px > boxHalf) {
+        const double end = cx + t.turn * px;
         QPainterPath trend;
-        trend.moveTo(_cx + std::copysign(boxHalfWidth, turn), baseY);
-        trend.lineTo(end, baseY);
-        trend.moveTo(end, baseY - 0.7 * _unit);
-        trend.lineTo(end, baseY + 0.7 * _unit);
-        _stroke(p, trend, color, 1.6 * _lineWidth);
+        line(trend, cx + (t.turn > 0.0 ? 1.0 : -1.0) * boxHalf, baseY, end, baseY);
+        line(trend, end, baseY - 0.7 * u, end, baseY + 0.7 * u);
+        _stroke(trend, _c.trend, 1.6 * _l.line);
     }
-
-    const qreal markerY = baseY + 0.5 * _unit;
-    if (f.flightPathValid && std::isfinite(f.groundTrack) &&
-        std::abs(wrap180(f.groundTrack - heading)) <= kHeadingHalfRange) {
-        const qreal x = xFor(f.groundTrack);
+    const double y = baseY + 0.5 * u;
+    if (t.track && (headingOff(*t.track, t.heading).held == 0)) {
+        const double x = at(*t.track).first;
         QPainterPath track;
-        track.moveTo(x, markerY);
-        track.lineTo(x - 0.6 * _unit, markerY + 1.0 * _unit);
-        track.lineTo(x + 0.6 * _unit, markerY + 1.0 * _unit);
-        track.closeSubpath();
-        _fill(p, track, color);
+        shape(track, {QPointF(x, y), QPointF(x - 0.6 * u, y + u), QPointF(x + 0.6 * u, y + u)});
+        _fill(track, _c.symbol);
     }
-    if (std::isfinite(f.targetHeading)) {
-        // Notched bug on the heading the autopilot is steering for, held at the tape's end when off it
-        const qreal x = xFor(f.targetHeading);
-        const qreal half = 1.0 * _unit;
+    if (t.targetHeading) {
+        const double x = at(*t.targetHeading).first;
         QPainterPath bug;
-        bug.moveTo(x - 0.4 * _unit, markerY);
-        bug.lineTo(x - half, markerY);
-        bug.lineTo(x - half, markerY + 1.1 * _unit);
-        bug.lineTo(x + half, markerY + 1.1 * _unit);
-        bug.lineTo(x + half, markerY);
-        bug.lineTo(x + 0.4 * _unit, markerY);
-        bug.lineTo(x, markerY + 0.55 * _unit);
-        bug.closeSubpath();
-        _stroke(p, bug, color);
+        shape(bug, {QPointF(x - 0.4 * u, y), QPointF(x - u, y), QPointF(x - u, y + 1.1 * u),
+                    QPointF(x + u, y + 1.1 * u), QPointF(x + u, y), QPointF(x + 0.4 * u, y), QPointF(x, y + 0.55 * u)});
+        _fill(bug, _c.target);
     }
-    if (f.homeSet && std::isfinite(f.headingToHome) && std::isfinite(f.distanceToHome) && f.distanceToHome > 0.0) {
-        // Home, with a chevron pointing on round when it is off the tape
-        const double relative = wrap180(f.headingToHome - heading);
-        const qreal x = xFor(f.headingToHome);
-        const qreal y = markerY + 1.8 * _unit + 0.5 * _smallTextSize;
-        _text(p, x, y, _smallTextSize, QStringLiteral("H"), color, Align::Center);
-        if (std::abs(relative) > kHeadingHalfRange) {
-            const qreal side = relative > 0.0 ? 1.0 : -1.0;
-            const qreal chevronX = x + side * 0.75 * _smallTextSize;
-            const qreal s = 0.3 * _smallTextSize;
+    if (t.home && (t.home->distance > 0.0)) {
+        // Off the tape it is at its end, with a chevron pointing on round
+        const auto [end, held] = at(t.home->bearing);
+        const double x = end - held * 0.75 * small;
+        const double below = y + 1.8 * u + 0.5 * small;
+        const double s = 0.3 * small;
+        _text(x, below, small, QStringLiteral("H"), _c.good, Align::Center);
+        if (held != 0) {
             QPainterPath chevron;
-            chevron.moveTo(chevronX - side * s, y - s);
-            chevron.lineTo(chevronX, y);
-            chevron.lineTo(chevronX - side * s, y + s);
-            _stroke(p, chevron, color);
+            chevron.moveTo(end - held * s, below - s);
+            chevron.lineTo(end, below);
+            chevron.lineTo(end - held * s, below + s);
+            _stroke(chevron, _c.good);
         }
     }
 
+    const double caret = 0.7 * u;
+    const double tip = std::max(bottom + caret, baseY + 0.3 * u);
     QPainterPath box;
-    const qreal caret = 0.7 * _unit;
-    box.moveTo(_cx - boxHalfWidth, boxTop);
-    box.lineTo(_cx + boxHalfWidth, boxTop);
-    box.lineTo(_cx + boxHalfWidth, boxBottom);
-    box.lineTo(_cx + caret, boxBottom);
-    box.lineTo(_cx, std::max(boxBottom + caret, baseY + 0.3 * _unit));
-    box.lineTo(_cx - caret, boxBottom);
-    box.lineTo(_cx - boxHalfWidth, boxBottom);
-    box.closeSubpath();
-    _plate(p, box);
-    _stroke(p, box, color);
-    _text(p, _cx, boxTop + boxHeight / 2.0, _largeTextSize, text, color, Align::Center);
-
-    if (_detail != Detail::Minimal) {
-        _drawCrossTrack(p, f, markerY + 2.0 * _unit + _smallTextSize);
+    shape(box,
+          {QPointF(cx - boxHalf, top), QPointF(cx + boxHalf, top), QPointF(cx + boxHalf, bottom),
+           QPointF(cx + caret, bottom), QPointF(cx, tip), QPointF(cx - caret, bottom), QPointF(cx - boxHalf, bottom)});
+    _plate(box);
+    _stroke(box, _c.symbol);
+    _text(cx, (top + bottom) / 2.0, large, text, _c.symbol, Align::Center);
+    if (_l.detail != Detail::Minimal) {
+        _crossTrack(t, y + 2.0 * u + small);
     }
 }
 
-void HudPainter::_drawCrossTrack(QPainter& p, const HudFrame& f, qreal top)
+void HudPainter::_crossTrack(const TitanFrame& t, double top)
 {
-    if (!std::isfinite(f.xtrack)) {
+    // How far off its track: a dot each 20 m, the diamond on the track
+    if (!t.xtrack) {
         return;
     }
-    // Course deviation: dots every 20 m, the diamond on the track
-    const QColor color = _symbolColor(f);
-    const qreal dot = 3.0 * _unit;
-    const qreal y = top + 0.6 * _unit;
+    const double cx = _l.cx;
+    const double u = _l.unit;
+    const double y = top + 0.6 * u;
+    const double dots = *t.xtrack / 20.0;
     QPainterPath scale;
     for (const int k : {-2, -1, 1, 2}) {
-        scale.addEllipse(QPointF(_cx + k * dot, y), 0.32 * _unit, 0.32 * _unit);
+        circle(scale, cx + k * 5.0 * u, y, 0.32 * u);
     }
-    scale.moveTo(_cx, y - 0.8 * _unit);
-    scale.lineTo(_cx, y + 0.8 * _unit);
-    _stroke(p, scale, withAlpha(color, 0.8));
-
-    const double dots = f.xtrack / kXtrackMetersPerDot;
-    const bool limited = std::abs(dots) > 2.4;
-    const qreal x = _cx + std::clamp(dots, -2.4, 2.4) * dot;
-    const qreal d = 0.75 * _unit;
+    line(scale, cx, y - 0.8 * u, cx, y + 0.8 * u);
+    _stroke(scale, _c.symbol, 0.0, 0.8);
+    const double x = cx + std::clamp(dots, -2.4, 2.4) * 5.0 * u;
+    const double d = 0.75 * u;
     QPainterPath diamond;
-    diamond.moveTo(x, y - d);
-    diamond.lineTo(x + d, y);
-    diamond.lineTo(x, y + d);
-    diamond.lineTo(x - d, y);
-    diamond.closeSubpath();
-    if (limited) {
-        _stroke(p, diamond, color);
+    shape(diamond, {QPointF(x, y - d), QPointF(x + d, y), QPointF(x, y + d), QPointF(x - d, y)});
+    // Hollow past the last dot
+    if (std::abs(dots) > 2.4) {
+        _stroke(diamond, _c.target);
     } else {
-        _fill(p, diamond, color);
-    }
-    if (_detail == Detail::Full) {
-        _text(p, _cx - 2.0 * dot - 1.4 * _unit, y, 0.85 * _smallTextSize, QStringLiteral("XTK"), withAlpha(color, 0.8),
-              Align::Right);
+        _fill(diamond, _c.target);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tapes
-
-void HudPainter::_drawTape(QPainter& p, const HudFrame& f, const Tape& tape)
+void HudPainter::_tape(const Tape& tape)
 {
-    const QColor color = _symbolColor(f);
-    const qreal outward = tape.rightSide ? 1.0 : -1.0;
-    const qreal spineX = _cx + outward * _tapeOffset;
-    const qreal top = _cy - _tapeHalfHeight;
-    const qreal bottom = _cy + _tapeHalfHeight;
-    const qreal pxPerUnit = _tapeHalfHeight / tape.range;
-    auto yFor = [&](double value) { return _cy - (value - tape.value) * pxPerUnit; };
-    const Fade fade{Fade::Kind::Vertical, QPointF(spineX, _cy), 0.55 * _tapeHalfHeight, _tapeHalfHeight};
-    const Align labelAlign = tape.rightSide ? Align::Left : Align::Right;
-    const qreal boxHeight = 1.4 * _largeTextSize;
+    const double cy = _l.cy;
+    const double u = _l.unit;
+    const double small = _l.small;
+    const double large = _l.large;
+    const double out = tape.out;
+    const double x = _l.cx + out * _l.tapeOffset;
+    const double top = cy - _l.tapeHalf;
+    const double bottom = cy + _l.tapeHalf;
+    const double px = _l.tapeHalf / tape.range;
+    const auto at = [&](double v) { return cy - (v - tape.value) * px; };
+    const Fade fade{Fade::Kind::Vertical, x, cy, 0.55 * _l.tapeHalf, _l.tapeHalf};
+    const double boxHeight = 1.4 * large;
+    const bool full = _l.detail != Detail::Minimal;
 
-    // Labels at least two and a half text heights apart, ticks at least one and a half units
-    const double major = niceStep(2.5 * _smallTextSize / pxPerUnit);
-    double minor = major;
-    for (const double divisor : {5.0, 2.0}) {
-        if (major / divisor * pxPerUnit >= 1.5 * _unit) {
-            minor = major / divisor;
-            break;
-        }
-    }
-
-    // A speed never goes below zero, so the tape stops there
-    const qreal end = tape.positiveOnly ? std::min(bottom, yFor(0.0)) : bottom;
+    const QList<TapeMark> marks = tapeMarks(tape.value, tape.range, tapeSteps(px, small, u), tape.positive);
+    const double end = tape.positive ? std::min(bottom, at(0.0)) : bottom;
     QPainterPath ticks;
     if (end > top) {
-        ticks.moveTo(spineX, top);
-        ticks.lineTo(spineX, end);
+        line(ticks, x, top, x, end);
     }
-    const double lowest = tape.positiveOnly ? std::max(0.0, tape.value - tape.range) : tape.value - tape.range;
-    const double firstValue = std::ceil(lowest / minor) * minor;
-    for (double value = firstValue; value <= tape.value + tape.range; value += minor) {
-        const qreal y = yFor(value);
-        const bool isMajor = isMultiple(value, major);
-        ticks.moveTo(spineX, y);
-        ticks.lineTo(spineX + outward * (isMajor ? 1.6 : 0.8) * _unit, y);
-        if (isMajor && (_detail != Detail::Minimal) && (std::abs(y - _cy) > boxHeight / 2.0 + 0.5 * _smallTextSize)) {
-            const qreal x = spineX + outward * 2.3 * _unit;
-            p.setOpacity(fade.alphaAt(QPointF(x, y)));
-            _text(p, x, y, _smallTextSize, QString::number(qRound64(value)), color, labelAlign);
+    for (const TapeMark& mark : marks) {
+        line(ticks, x, at(mark.value), x + out * (mark.major ? 1.6 : 0.8) * u, at(mark.value));
+    }
+    _stroke(ticks, _c.symbol, 0.0, 1.0, &fade);
+    if (full) {
+        for (const TapeMark& mark : marks) {
+            if (mark.major && (std::abs(at(mark.value) - cy) > boxHeight / 2.0 + 0.5 * small)) {
+                _fadedText(fade, x + out * 2.3 * u, at(mark.value), number(mark.value),
+                           out > 0.0 ? Align::Left : Align::Right);
+            }
         }
     }
-    p.setOpacity(1.0);
-    _stroke(p, ticks, color, 0.0, fade);
 
     if (tape.ground && (tape.value - tape.range < 0.0)) {
-        // Hatched below the home altitude
-        const qreal groundY = std::max(top, yFor(0.0));
-        const qreal width = 1.6 * _unit;
-        const qreal spacing = 0.9 * _unit;
+        const double ground = std::max(top, at(0.0));
+        const double width = 1.6 * u;
+        const double step = 0.9 * u;
         QPainterPath hatch;
-        hatch.moveTo(spineX, groundY);
-        hatch.lineTo(spineX + outward * width, groundY);
-        for (qreal y = groundY + spacing; y < bottom + width; y += spacing) {
-            const qreal startY = std::min(y, bottom);
-            const qreal endY = std::max(groundY, y - width);
-            hatch.moveTo(spineX + outward * (y - startY), startY);
-            hatch.lineTo(spineX + outward * (y - endY), endY);
+        line(hatch, x, ground, x + out * width, ground);
+        for (double y = ground + step; y < bottom + width; y += step) {
+            const double from = std::min(y, bottom);
+            const double to = std::max(ground, y - width);
+            if (from > to) {
+                line(hatch, x + out * (y - from), from, x + out * (y - to), to);
+            }
         }
-        _stroke(p, hatch, withAlpha(color, 0.75), 0.6 * _lineWidth, fade);
+        _stroke(hatch, _c.symbol, 0.6 * _l.line, 0.75, &fade);
     }
-
-    if (std::isfinite(tape.target)) {
-        // Hollow bug on the autopilot's target, held at the tape's end with its value when off it
-        const qreal targetY = yFor(tape.target);
-        const qreal y = std::clamp(targetY, top, bottom);
-        const qreal inward = -outward;
+    if (tape.target) {
+        // Held at the tape's end, with its value, when it is off it
+        const double y = std::clamp(at(*tape.target), top, bottom);
         QPainterPath bug;
-        bug.moveTo(spineX + inward * 0.35 * _unit, y);
-        bug.lineTo(spineX + inward * 1.7 * _unit, y - 0.85 * _unit);
-        bug.lineTo(spineX + inward * 1.7 * _unit, y + 0.85 * _unit);
-        bug.closeSubpath();
-        _stroke(p, bug, color);
-        if ((targetY != y) && (_detail != Detail::Minimal)) {
-            _text(p, spineX + inward * 2.3 * _unit, y, _smallTextSize, QString::number(qRound64(tape.target)), color,
-                  tape.rightSide ? Align::Right : Align::Left);
+        shape(bug, {QPointF(x - out * 0.35 * u, y), QPointF(x - out * 1.7 * u, y - 0.85 * u),
+                    QPointF(x - out * 1.7 * u, y + 0.85 * u)});
+        _fill(bug, _c.target);
+        if (full && (at(*tape.target) != y)) {
+            _text(x - out * 2.3 * u, y, small, number(*tape.target), _c.target, out > 0.0 ? Align::Right : Align::Left);
         }
     }
-
-    const qreal trendY = std::clamp(yFor(tape.value + tape.trend), top, bottom);
-    if (std::abs(trendY - _cy) > boxHeight / 2.0 + 0.5 * _unit) {
-        // Where the value is heading over the next few seconds
-        const qreal x = spineX - outward * 0.55 * _unit;
-        const qreal head = trendY < _cy ? 0.7 * _unit : -0.7 * _unit;
+    // Where the value will be in a few seconds
+    const double trendY = std::clamp(at(tape.value + tape.trend), top, bottom);
+    if (std::abs(trendY - cy) > boxHeight / 2.0 + 0.5 * u) {
+        const double tx = x - out * 0.55 * u;
+        const double head = trendY < cy ? 0.7 * u : -0.7 * u;
         QPainterPath trend;
-        trend.moveTo(x, _cy);
-        trend.lineTo(x, trendY);
-        trend.moveTo(x - 0.45 * _unit, trendY + head);
-        trend.lineTo(x, trendY);
-        trend.lineTo(x + 0.45 * _unit, trendY + head);
-        _stroke(p, trend, color, 1.3 * _lineWidth);
+        line(trend, tx, cy, tx, trendY);
+        trend.moveTo(tx - 0.45 * u, trendY + head);
+        trend.lineTo(tx, trendY);
+        trend.lineTo(tx + 0.45 * u, trendY + head);
+        _stroke(trend, _c.trend, 1.3 * _l.line);
     }
 
-    // Readout over the tape's centre, pointing at the spine
-    const qreal digitsWidth = tape.digits * _textWidth(_largeTextSize, QStringLiteral("0"));
-    const qreal tipX = spineX + outward * 0.3 * _unit;
-    const qreal neckX = spineX + outward * 1.4 * _unit;
-    const qreal farX = neckX + outward * (digitsWidth + 1.4 * _unit);
+    // The readout, over the tape's center and pointing at its spine
+    const QColor color = tape.alert ? _c.warning : _c.symbol;
+    const double advance = measure(large, QStringLiteral("0"));
+    const double wide = tape.digits * advance;
+    const double neck = x + out * 1.4 * u;
+    const double far = neck + out * (wide + 1.4 * u);
+    const double h = boxHeight / 2.0;
     QPainterPath box;
-    box.moveTo(tipX, _cy);
-    box.lineTo(neckX, _cy - 0.32 * boxHeight);
-    box.lineTo(neckX, _cy - boxHeight / 2.0);
-    box.lineTo(farX, _cy - boxHeight / 2.0);
-    box.lineTo(farX, _cy + boxHeight / 2.0);
-    box.lineTo(neckX, _cy + boxHeight / 2.0);
-    box.lineTo(neckX, _cy + 0.32 * boxHeight);
-    box.closeSubpath();
-    _plate(p, box);
-    _stroke(p, box, color);
-    const qreal digitsRight = std::max(neckX, farX) - 0.7 * _unit;
-    const QRectF digits(digitsRight - digitsWidth - 0.3 * _unit, _cy - boxHeight / 2.0 + 0.5 * _lineWidth,
-                        digitsWidth + 0.3 * _unit, boxHeight - _lineWidth);
-    _rollingNumber(p, digits, tape.value, _largeTextSize, color);
+    shape(box,
+          {QPointF(x + out * 0.3 * u, cy), QPointF(neck, cy - 0.32 * boxHeight), QPointF(neck, cy - h),
+           QPointF(far, cy - h), QPointF(far, cy + h), QPointF(neck, cy + h), QPointF(neck, cy + 0.32 * boxHeight)});
+    _plate(box, true);
+    _stroke(box, color);
+    const double right = std::max(neck, far) - 0.7 * u;
+    _p->save();
+    _p->setClipRect(QRectF(right - wide - 0.3 * u, cy - h + 0.5 * _l.line, wide + 0.3 * u, boxHeight - _l.line));
+    // A row is far enough from the next that a resting digit's neighbors stay outside the box
+    for (const RollingDigit& digit : rollingDigits(tape.value)) {
+        _text(right - (digit.place + 1) * advance, cy + digit.row * 1.2 * large, large, QString(digit.text), color);
+    }
+    _p->restore();
 
-    if (_detail != Detail::Minimal) {
-        _text(p, spineX, top - 2.2 * _unit, _smallTextSize, tape.caption, withAlpha(color, 0.85),
-              tape.rightSide ? Align::Left : Align::Right);
+    if (!full) {
+        return;
+    }
+    // Over the tape, where the rows in its corner leave room
+    const double width = measure(small, tape.caption);
+    const double captionY = top - 2.2 * u;
+    const Rect caption = lineAt(out > 0.0 ? x : x - width, captionY, width, small);
+    if (near(caption, out > 0.0 ? _taken.rightHead : _taken.leftHead, 0.5 * u)) {
+        return;
+    }
+    _text(x, captionY, small, tape.caption, _c.symbol, out > 0.0 ? Align::Left : Align::Right, false, DIM);
+}
+
+void HudPainter::_foot(int out, const QString& text, const QString& widest, const QColor& color)
+{
+    // A line under a tape, where the rows in its corner leave room; widest holds what keeps clear of it still
+    const double x = _l.cx + out * _l.tapeOffset;
+    const double y = _l.cy + _l.tapeHalf + 1.4 * _l.unit;
+    const double width = std::max(measure(_l.small, text), measure(_l.small, widest));
+    const Rect at = lineAt(out > 0 ? x : x - width, y, width, _l.small);
+    if (near(at, out > 0 ? _taken.rightFoot : _taken.leftFoot, 0.5 * _l.unit)) {
+        return;
+    }
+    _text(x, y, _l.small, text, color, out > 0 ? Align::Left : Align::Right);
+    if (out > 0) {
+        _taken.altitudeFoot = at;
+    } else {
+        _taken.speedFoot = at;
     }
 }
 
-void HudPainter::_drawSpeedTape(QPainter& p, const HudFrame& f)
+void HudPainter::_speedTape(const TitanFrame& t, const QString& unit)
 {
-    const bool air = std::isfinite(f.airspeed) && (f.airspeed > 0.0);
-    const double speed = air ? f.airspeed : f.groundspeed;
-    _drawTape(
-        p, f,
-        Tape{.rightSide = false,
-             .value = speed,
-             .range = f.speedRange,
-             .trend = f.armed ? f.speedTrend : 0.0,
-             .target = f.targetSpeed,
-             .ground = false,
-             .positiveOnly = true,
-             .caption = QStringLiteral("%1 %2").arg(air ? QStringLiteral("AS") : QStringLiteral("GS"), f.speedUnits),
-             .digits = 3});
-
-    if (_detail == Detail::Minimal) {
-        return;
-    }
-    const QColor color = _symbolColor(f);
-    const qreal x = _cx - _tapeOffset;
-    qreal y = _cy + _tapeHalfHeight + 1.4 * _unit;
-    if (air) {
-        _text(p, x, y, _smallTextSize, QStringLiteral("GS %1").arg(qRound64(f.groundspeed)), color, Align::Right);
-        y += 1.5 * _smallTextSize;
-    }
-    if (f.fixedWing && std::isfinite(f.aoa)) {
-        const QColor aoaColor = f.aoa >= kAoaWarning ? kWarning : f.aoa >= kAoaCaution ? kCaution : color;
-        _text(p, x, y, _smallTextSize, QStringLiteral("AOA %1").arg(f.aoa, 0, 'f', 1), aoaColor, Align::Right);
+    _tape(Tape{.out = -1,
+               .value = t.speed.value,
+               .range = t.speed.range,
+               .trend = t.speed.trend,
+               .target = t.speed.target,
+               .ground = false,
+               .positive = true,
+               .alert = t.speed.low,
+               .caption = QStringLiteral("%1 %2").arg(t.speed.air ? QStringLiteral("AS") : QStringLiteral("GS"), unit),
+               .digits = 3});
+    if (t.speed.air && (_l.detail != Detail::Minimal)) {
+        _foot(-1, QStringLiteral("GS %1").arg(number(t.groundspeed)), QStringLiteral("GS 000"),
+              t.groundspeedLow ? _c.caution : _c.symbol);
     }
 }
 
-void HudPainter::_drawAltitudeTape(QPainter& p, const HudFrame& f)
+void HudPainter::_altitudeTape(const TitanFrame& t, const QString& unit)
 {
-    _drawTape(p, f,
-              Tape{.rightSide = true,
-                   .value = f.altitude,
-                   .range = f.altitudeRange,
-                   .trend = f.altitudeTrend,
-                   .target = f.targetAltitude,
-                   .ground = f.homeSet,
-                   .positiveOnly = false,
-                   .caption = QStringLiteral("ALT %1").arg(f.altitudeUnits),
-                   .digits = 4});
-
-    if (_detail == Detail::Minimal) {
-        return;
+    _tape(Tape{.out = 1,
+               .value = t.altitude.value,
+               .range = t.altitude.range,
+               .trend = t.altitude.trend,
+               .target = t.altitude.target,
+               .ground = t.altitude.ground,
+               .positive = false,
+               .alert = false,
+               .caption = QStringLiteral("ALT %1").arg(unit),
+               .digits = 4});
+    if (_l.detail != Detail::Minimal) {
+        _foot(1, QStringLiteral("VS %1").arg(formatSigned(t.climb)), QStringLiteral("VS +00.0"), _c.symbol);
     }
-    const QString climb = QStringLiteral("%1%2")
-                              .arg(f.verticalSpeed >= 0.0 ? QStringLiteral("+") : QString())
-                              .arg(f.verticalSpeed, 0, 'f', 1);
-    _text(p, _cx + _tapeOffset, _cy + _tapeHalfHeight + 1.4 * _unit, _smallTextSize, QStringLiteral("VS %1").arg(climb),
-          _symbolColor(f), Align::Left);
 }
 
 // ---------------------------------------------------------------------------
-// Corners
+// The corners
 
-void HudPainter::_drawSystems(QPainter& p, const HudFrame& f)
+namespace {
+
+QColor alertColor(Alert alert, const QColor& well, const QColor& caution, const QColor& warning)
 {
-    if (!f.hasVehicle || (_detail == Detail::Minimal)) {
-        return;
-    }
-    const QColor normal = _symbolColor(f);
+    return alert == 2 ? warning : alert == 1 ? caution : well;
+}
 
-    struct Row
-    {
-        QString label;
-        QString value;
-        int level = 0;  ///< 0 nominal, 1 caution, 2 warning
-    };
+}  // namespace
 
-    QList<Row> rows;
-
-    if (!f.connected) {
-        rows.append({QStringLiteral("LNK"), QStringLiteral("LOST"), 2});
-    } else if (std::isfinite(f.linkQuality)) {
-        rows.append({QStringLiteral("LNK"), QStringLiteral("%1%").arg(qRound(f.linkQuality)),
-                     f.linkQuality >= 80.0   ? 0
-                     : f.linkQuality >= 50.0 ? 1
-                                             : 2});
-    }
-    auto gpsRow = [](const QString& label, int fix, int satellites) {
-        static const QStringList names = {
-            QStringLiteral("NO GPS"),  QStringLiteral("NO FIX"), QStringLiteral("2D"),
-            QStringLiteral("3D"),      QStringLiteral("DGPS"),   QStringLiteral("RTK FLT"),
-            QStringLiteral("RTK FIX"), QStringLiteral("STATIC"), QStringLiteral("PPP")};
-        QString value = (fix >= 0 && fix < names.size()) ? names.at(fix) : QStringLiteral("?");
-        if (satellites >= 0 && fix >= 2) {
-            value += QStringLiteral(" %1 SAT").arg(satellites);
+void HudPainter::_systems(const TitanFrame& t)
+{
+    // The link as its bars and quality, the EKF and the vibration in the color of how they are, and a busy processor
+    const double u = _l.unit;
+    const double size = _l.small;
+    const double left = _l.margin;
+    double y = left + 0.5 * size + 0.2 * u;
+    for (const SystemRow& row : t.systems) {
+        const QColor own = alertColor(row.alert, _c.good, _c.caution, _c.warning);
+        double x = left;
+        if (row.signal) {
+            // Three bars, lit past 20, 50 and 80%
+            const double quality = *row.signal;
+            const double bottom = y + 0.4 * size;
+            const auto bars = [&](bool lit) {
+                QPainterPath path;
+                for (int i = 0; i < 3; i++) {
+                    const double past = i == 0 ? 20.0 : i == 1 ? 50.0 : 80.0;
+                    const double height = (0.4 + 0.3 * i) * 0.8 * size;
+                    if ((quality > past) == lit) {
+                        path.addRect(QRectF(left + i * 0.75 * u, bottom - height, 0.45 * u, height));
+                    }
+                }
+                return path;
+            };
+            _fill(bars(true), own);
+            _fill(bars(false), _c.symbol, 0.35);
+            x += 1.95 * u + 0.6 * u;
         }
-        return Row{label, value, fix >= 3 ? 0 : fix == 2 ? 1 : 2};
-    };
-    if (f.gpsFix >= 0) {
-        rows.append(gpsRow(QStringLiteral("GPS"), f.gpsFix, f.gpsSatellites));
-    }
-    if (f.gps2Fix > 0) {
-        rows.append(gpsRow(QStringLiteral("GPS2"), f.gps2Fix, -1));
-    }
-    if (std::isfinite(f.ekfStatus)) {
-        const int level = f.ekfStatus > kEkfWarning ? 2 : f.ekfStatus > kEkfCaution ? 1 : 0;
-        rows.append({QStringLiteral("EKF"),
-                     level == 0 ? QStringLiteral("OK") : QStringLiteral("%1").arg(f.ekfStatus, 0, 'f', 2), level});
-    }
-    if (std::isfinite(f.vibration)) {
-        rows.append({QStringLiteral("VIB"), QString::number(qRound(f.vibration)),
-                     f.vibration > kVibrationWarning   ? 2
-                     : f.vibration > kVibrationCaution ? 1
-                                                       : 0});
-    }
-
-    const qreal size = _smallTextSize;
-    const qreal valueX = _margin + _textWidth(size, QStringLiteral("GPS2 "));
-    qreal y = _margin + 0.5 * size + 0.2 * _unit;
-    for (const Row& row : rows) {
-        // Nominal rows recede, or are left out on a small HUD; anything off is boxed in its colour, warnings flashing
-        if ((row.level == 0) && (_detail != Detail::Full)) {
-            continue;
-        }
-        const QColor color = row.level == 2 ? kWarning : row.level == 1 ? kCaution : withAlpha(normal, 0.8);
-        if ((row.level == 1) || ((row.level == 2) && blinkOn(f))) {
-            const qreal width = valueX - _margin + _textWidth(size, row.value) + 0.8 * _unit;
-            QPainterPath box;
-            box.addRect(QRectF(_margin - 0.4 * _unit, y - 0.75 * size, width, 1.5 * size));
-            _plate(p, box);
-            _stroke(p, box, color, 0.8 * _lineWidth);
-        }
-        _text(p, _margin, y, size, row.label, color);
-        _text(p, valueX, y, size, row.value, color);
+        // The quality in the HUD's own color, as its bars say how it is
+        const double width =
+            _text(x, y, size, row.text, (row.signal && t.live) ? _c.symbol : own, Align::Left, row.bold);
+        const double widest = row.widest.isEmpty() ? 0.0 : measure(size, row.widest);
+        _taken.leftHead = join(_taken.leftHead, lineAt(left, y, x - left + std::max(width, widest), size));
         y += 1.8 * size;
     }
 }
 
-void HudPainter::_drawBatteries(QPainter& p, const HudFrame& f)
+void HudPainter::_batteries(const TitanFrame& t)
 {
-    if (!f.hasVehicle) {
-        return;
+    double y = _l.margin + 0.5 * _l.text + 0.2 * _l.unit;
+    for (const BatteryRow& battery : t.batteries) {
+        if (battery.voltage || battery.remaining) {
+            y = _battery(battery, y);
+        }
     }
-    const QColor normal = _symbolColor(f);
-    const qreal right = f.width - _margin;
-    qreal y = _margin + 0.5 * _textSize + 0.2 * _unit;
+}
 
-    auto drawBattery = [&](const QString& label, const HudFrame::Battery& battery) {
-        if (!std::isfinite(battery.voltage) && !std::isfinite(battery.remaining)) {
-            return;
-        }
-        // MAV_BATTERY_CHARGE_STATE: LOW is a caution, CRITICAL through UNHEALTHY a warning
-        const int state = battery.chargeState;
-        const QColor color = (state >= 3 && state <= 6) ? kWarning : state == 2 ? kCaution : normal;
-        const QString percent = std::isfinite(battery.remaining)
-                                    ? QStringLiteral("%1%").arg(qRound(std::clamp(battery.remaining, 0.0, 100.0)))
-                                    : QStringLiteral("%1V").arg(battery.voltage, 0, 'f', 1);
-        if (_detail == Detail::Minimal) {
-            _text(p, right, y, _textSize, percent, color, Align::Right);
-            y += 1.6 * _textSize;
-            return;
-        }
-        const qreal labelWidth = _textWidth(_smallTextSize, label + QStringLiteral(" "));
-        const qreal percentWidth = _textWidth(_textSize, QStringLiteral("100%"));
-        _text(p, right, y, _textSize, percent, color, Align::Right);
-        _text(p, right - percentWidth - 0.4 * _unit, y, _smallTextSize, label, withAlpha(color, 0.85), Align::Right);
-        y += 0.5 * _textSize + 0.7 * _unit;
-
-        // Ten-segment gauge under the percentage
-        if (std::isfinite(battery.remaining)) {
-            const qreal width = percentWidth + labelWidth;
-            const qreal height = 0.75 * _unit;
-            const qreal gap = 0.3 * _unit;
-            const qreal segment = (width - 9.0 * gap) / 10.0;
-            const int lit = qRound(std::clamp(battery.remaining, 0.0, 100.0) / 10.0);
-            QPainterPath on;
-            QPainterPath off;
-            for (int i = 0; i < 10; i++) {
-                (i < lit ? on : off).addRect(QRectF(right - width + i * (segment + gap), y, segment, height));
+double HudPainter::_battery(const BatteryRow& b, double y)
+{
+    const double u = _l.unit;
+    const double text = _l.text;
+    const double small = _l.small;
+    const double right = _l.W - _l.margin;
+    const QColor own = alertColor(b.alert, _c.symbol, _c.caution, _c.warning);
+    const auto take = [this](const Rect& r) { _taken.rightHead = join(_taken.rightHead, r); };
+    // What keeps clear of the corner goes by each value at its widest, so that it doesn't move as they change
+    const QString head = b.remaining ? QStringLiteral("%1%").arg(number(*b.remaining))
+                                     : QStringLiteral("%1V").arg(b.voltage.value_or(0.0), 0, 'f', 1);
+    const QString widest = b.remaining ? QStringLiteral("100%") : QStringLiteral("00.0V");
+    const double width = std::max(measure(text, widest), _text(right, y, text, head, own, Align::Right));
+    if (_l.detail == Detail::Minimal) {
+        take(lineAt(right - width, y, width, text));
+        return y + 1.6 * text;
+    }
+    const double labelRight = right - width - 0.4 * u;
+    const double labelLeft = labelRight - _text(labelRight, y, small, b.label, own, Align::Right, false, DIM);
+    take(lineAt(labelLeft, y, right - labelLeft, text));
+    y += 0.5 * text + 0.7 * u;
+    if (b.remaining) {
+        // Ten segments, green while the pack is well
+        const double wide = measure(text, QStringLiteral("100%")) + measure(small, b.label + QStringLiteral(" "));
+        const double h = 0.75 * u;
+        const double gap = 0.3 * u;
+        const double w = (wide - 9.0 * gap) / 10.0;
+        const int lit = static_cast<int>(roundAway(*b.remaining / 10.0));
+        const double top = y;
+        const auto segments = [&](int from, int to) {
+            QPainterPath path;
+            for (int i = from; i < to; i++) {
+                path.addRect(QRectF(right - wide + i * (w + gap), top, w, h));
             }
-            _fill(p, on, color);
-            _stroke(p, off, withAlpha(color, 0.5), 0.5 * _lineWidth);
-            y += height + 0.6 * _unit;
-        }
+            return path;
+        };
+        _fill(segments(0, lit), b.alert ? own : _c.good);
+        _stroke(segments(lit, 10), own, 0.5 * _l.line, 0.5);
+        take(Rect{right - wide, top, right, top + h});
+        y += h + 0.6 * u;
+    }
+    QStringList now;
+    QStringList widestDetails;
+    if (b.voltage) {
+        now.append(QStringLiteral("%1V").arg(*b.voltage, 0, 'f', 1));
+        widestDetails.append(QStringLiteral("00.0V"));
+    }
+    if (b.current && (_l.detail == Detail::Full)) {
+        now.append(QStringLiteral("%1A").arg(*b.current, 0, 'f', 1));
+        widestDetails.append(QStringLiteral("00.0A"));
+    }
+    y += 0.5 * small;
+    if (!now.isEmpty()) {
+        const double w = std::max(measure(small, widestDetails.join(QLatin1Char(' '))),
+                                  _text(right, y, small, now.join(QLatin1Char(' ')), own, Align::Right, false, DIM));
+        take(lineAt(right - w, y, w, small));
+    }
+    return y + 0.5 * small + 1.6 * u + 0.5 * text;
+}
 
-        QStringList details;
-        if (std::isfinite(battery.voltage)) {
-            details.append(QStringLiteral("%1V").arg(battery.voltage, 0, 'f', 1));
-        }
-        if (std::isfinite(battery.current) && (_detail == Detail::Full)) {
-            details.append(QStringLiteral("%1A").arg(battery.current, 0, 'f', 1));
-        }
-        y += 0.5 * _smallTextSize;
-        _text(p, right, y, _smallTextSize, details.join(QStringLiteral(" ")), withAlpha(color, 0.85), Align::Right);
-        y += 0.5 * _smallTextSize + 1.6 * _unit + 0.5 * _textSize;
+void HudPainter::_home(const TitanFrame& t, const QString& distanceUnit)
+{
+    // Home, in the bottom right corner; its arrow as seen from the nose
+    if (!t.home || (_l.detail != Detail::Full)) {
+        return;
+    }
+    const double u = _l.unit;
+    const double small = _l.small;
+    const double arrow = 1.1 * small;
+    const double y = _l.H - _l.margin - 0.5 * small;
+    const double right = _l.W - _l.margin;
+    double x = right - _text(right, y, small, formatDistance(t.home->distance, distanceUnit), _c.symbol, Align::Right);
+    if (t.home->distance > 0.0) {
+        _arrow(x - 0.5 * u - arrow / 2.0, y, arrow, t.home->bearing - t.heading, _c.good);
+        x -= 0.5 * u + arrow;
+    }
+    x -= 0.6 * u;
+    x -= _text(x, y, small, QStringLiteral("H"), _c.symbol, Align::Right, false, DIM);
+    _taken.rightFoot = join(_taken.rightFoot, lineAt(x, y, right - x, arrow));
+}
+
+void HudPainter::_targetAndArming(const TitanFrame& t, const QString& distanceUnit)
+{
+    // The bottom left corner, from its foot up: the ETA, where the autopilot is going, whether a disarmed vehicle is
+    // ready to arm, and the safety switch. Armed or not is in the toolbar
+    const double u = _l.unit;
+    const double small = _l.small;
+    const double left = _l.margin;
+    double y = _l.H - left - 0.5 * small;
+    const auto took = [&](double width, double height) {
+        _taken.leftFoot = join(_taken.leftFoot, lineAt(left, y, width, height));
     };
-
-    drawBattery(QStringLiteral("BAT"), f.battery);
-    if (std::isfinite(f.battery2.voltage) && f.battery2.voltage > 0.0) {
-        drawBattery(QStringLiteral("BAT2"), f.battery2);
+    if (t.target) {
+        if (t.target->eta) {
+            const double x =
+                left + _text(left, y, small, QStringLiteral("ETA"), _c.symbol, Align::Left, false, DIM) + 0.6 * u;
+            took(x + _text(x, y, small, formatTime(*t.target->eta), _c.symbol) - left, small);
+            y -= 1.9 * small;
+        }
+        const double arrow = 1.1 * small;
+        double x = left + _text(left, y, small, t.target->label, _c.symbol, Align::Left, false, DIM) + 0.6 * u;
+        if (t.target->distance > 0.0) {
+            _arrow(x + arrow / 2.0, y, arrow, t.target->bearing - t.heading, _c.target);
+            x += arrow + 0.5 * u;
+        }
+        took(x + _text(x, y, small, formatDistance(t.target->distance, distanceUnit), _c.symbol) - left, arrow);
+        y -= 1.7 * small;
+    }
+    if (t.readyToArm) {
+        const bool ready = *t.readyToArm;
+        took(_text(left, y, small, ready ? QStringLiteral("READY TO ARM") : QStringLiteral("NOT READY"),
+                   ready ? _c.good : _c.caution, Align::Left, true),
+             small);
+        y -= 1.7 * small;
+    }
+    if (t.safety) {
+        took(_text(left, y, small, QStringLiteral("SAFETY ON"), _c.caution), small);
     }
 }
 
-void HudPainter::_drawNavigation(QPainter& p, const HudFrame& f)
+void HudPainter::_flightMode(const TitanFrame& t)
 {
-    if (!f.hasVehicle || (_detail == Detail::Minimal)) {
-        return;
-    }
-    const bool full = _detail == Detail::Full;
-    const QColor color = _symbolColor(f);
-    const qreal right = f.width - _margin;
-    const qreal arrowSize = 1.1 * _smallTextSize;
-    qreal y = f.height - _margin - 0.5 * _smallTextSize;
-
-    // Right-aligned rows from the bottom up: label, an arrow relative to the nose, value
-    auto row = [&](const QString& label, double bearing, const QString& value, qreal size) {
-        qreal x = right - _textWidth(size, value);
-        _text(p, x, y, size, value, color);
-        if (std::isfinite(bearing)) {
-            x -= 0.5 * _unit + arrowSize / 2.0;
-            _arrow(p, QPointF(x, y), arrowSize, bearing - f.heading, color);
-            x -= arrowSize / 2.0;
-        }
-        _text(p, x - 0.6 * _unit, y, _smallTextSize, label, withAlpha(color, 0.85), Align::Right);
-        y -= 1.9 * size;
-    };
-
-    if (std::isfinite(f.windSpeed)) {
-        // The arrow shows where the wind blows to
-        const bool arrow = std::isfinite(f.windDirection) && f.windSpeed >= 0.05;
-        row(QStringLiteral("WIND"), arrow ? f.windDirection + 180.0 : qQNaN(),
-            QStringLiteral("%1%2").arg(f.windSpeed, 0, 'f', 1).arg(f.speedUnits), _smallTextSize);
-    }
-    if (full && f.homeSet && std::isfinite(f.distanceToHome)) {
-        row(QStringLiteral("HOME"), f.distanceToHome > 0.0 ? f.headingToHome : qQNaN(),
-            _formatDistance(f.distanceToHome, f), _smallTextSize);
-    }
-    if (std::isfinite(f.wpDistance)) {
-        QString label = QStringLiteral("WP");
-        const QString mode = f.mode.toLower();
-        if (mode == QLatin1String("auto") && f.wpNumber > 0) {
-            label = QStringLiteral("WP %1").arg(f.wpNumber);
-        } else if (mode == QLatin1String("loiter")) {
-            label = QStringLiteral("LOITER");
-        } else if (mode == QLatin1String("rtl")) {
-            label = QStringLiteral("RTL");
-        } else if (mode == QLatin1String("guided")) {
-            label = QStringLiteral("GUIDED");
-        }
-        if (full && std::isfinite(f.wpTimeToGo)) {
-            row(QStringLiteral("TTG"), qQNaN(), formatTime(f.wpTimeToGo), _smallTextSize);
-        }
-        const bool arrow = std::isfinite(f.wpBearing) && f.wpDistance > 0.0;
-        row(label, arrow ? f.wpBearing : qQNaN(), _formatDistance(f.wpDistance, f), _textSize);
-    }
-}
-
-void HudPainter::_drawArming(QPainter& p, const HudFrame& f)
-{
-    if (!f.hasVehicle || (_detail == Detail::Minimal)) {
-        return;
-    }
-    const QColor color = _symbolColor(f);
-    qreal y = f.height - _margin - 0.5 * _textSize;
-    // Armed is red, the props can turn
-    _text(p, _margin, y, _textSize, f.armed ? QStringLiteral("ARMED") : QStringLiteral("DISARMED"),
-          f.armed ? kWarning : withAlpha(color, 0.8));
-    y -= 0.5 * _textSize + 1.0 * _unit + 0.5 * _smallTextSize;
-    if (!f.armed && f.prearmAvailable) {
-        _text(p, _margin, y, _smallTextSize, f.prearmOk ? QStringLiteral("READY TO ARM") : QStringLiteral("NOT READY"),
-              f.prearmOk ? color : kCaution);
-        y -= 1.7 * _smallTextSize;
-    }
-    if (f.safetyActive) {
-        _text(p, _margin, y, _smallTextSize, QStringLiteral("SAFETY ON"), kCaution);
-    }
-}
-
-void HudPainter::_drawFlightMode(QPainter& p, const HudFrame& f)
-{
-    if (!f.hasVehicle) {
-        return;
-    }
-    const QColor color = _symbolColor(f);
-    const QString mode = f.mode.isEmpty() ? QStringLiteral("----") : f.mode.toUpper();
-    const qreal size = (_detail == Detail::Minimal) ? _textSize : _largeTextSize;
-    const qreal halfWidth = _textWidth(size, mode) / 2.0 + 1.2 * _unit;
-    const qreal halfHeight = 0.72 * size;
-    const qreal y = f.height - _margin - halfHeight;
-    const qreal arm = 0.9 * _unit;
-
+    const double cx = _l.cx;
+    const double u = _l.unit;
+    const double size = _l.detail == Detail::Minimal ? _l.text : _l.large;
+    const double half = measure(size, t.mode, true) / 2.0 + 1.2 * u;
+    const double h = 0.72 * size;
+    const double y = _l.H - _l.margin - h;
+    const double arm = 0.9 * u;
     QPainterPath plate;
-    plate.addRect(QRectF(_cx - halfWidth, y - halfHeight, 2.0 * halfWidth, 2.0 * halfHeight));
-    _plate(p, plate);
+    plate.addRect(QRectF(cx - half, y - h, 2.0 * half, 2.0 * h));
+    _plate(plate);
     QPainterPath brackets;
-    for (const qreal side : {-1.0, 1.0}) {
-        const qreal x = _cx + side * halfWidth;
-        brackets.moveTo(x - side * arm, y - halfHeight);
-        brackets.lineTo(x, y - halfHeight);
-        brackets.lineTo(x, y + halfHeight);
-        brackets.lineTo(x - side * arm, y + halfHeight);
+    for (const double s : {-1.0, 1.0}) {
+        const double x = cx + s * half;
+        brackets.moveTo(x - s * arm, y - h);
+        brackets.lineTo(x, y - h);
+        brackets.lineTo(x, y + h);
+        brackets.lineTo(x - s * arm, y + h);
     }
-    _stroke(p, brackets, color);
-    _text(p, _cx, y, size, mode, color, Align::Center);
+    _stroke(brackets, _c.symbol);
+    _text(cx, y, size, t.mode, _c.symbol, Align::Center, true);
 }
 
-void HudPainter::_drawAlerts(QPainter& p, const HudFrame& f)
+void HudPainter::_alerts(const TitanFrame& t, bool framed)
 {
-    struct Callout
-    {
-        QString text;
-        QColor color;
-        bool flashing;
-    };
-
-    QList<Callout> callouts;
-    if (!f.hasVehicle) {
-        callouts.append({QStringLiteral("NO VEHICLE"), _symbolColor(f), false});
-    } else if (!f.connected) {
-        callouts.append({QStringLiteral("LINK LOST"), kWarning, true});
-    }
-    if (f.hasVehicle && f.failsafe) {
-        callouts.append({QStringLiteral("FAILSAFE"), kWarning, true});
-    }
-    if (f.hasVehicle && f.recentlyArmed && f.armed) {
-        callouts.append({QStringLiteral("ARMED"), kWarning, false});
-    }
-    qreal y = _cy - 0.42 * _fieldRadius;
-    for (const Callout& callout : callouts) {
-        const QRectF rect =
-            _callout(p, y, _largeTextSize, callout.text, callout.color, !callout.flashing || blinkOn(f));
-        y -= rect.height() + 0.8 * _unit;
-    }
-
-    if (f.hasVehicle && !f.message.isEmpty()) {
-        // Over the flight mode, between the tapes, shrunk to fit
-        const QColor color = severityColor(f.messageSeverity, _symbolColor(f));
-        const qreal maxWidth = 2.0 * (_tapeOffset - 2.0 * _unit);
-        qreal size = _textSize;
-        const qreal width = _textWidth(size, f.message) + 1.6 * size;
-        if (width > maxWidth) {
-            size = std::max(0.8 * _smallTextSize, size * maxWidth / width);
+    // Callouts over the middle, one over the other, their frames flashing; a message over the flight mode
+    const double cx = _l.cx;
+    const double u = _l.unit;
+    const double large = _l.large;
+    const double h = 1.6 * large;
+    for (qsizetype i = 0; i < t.callouts.size(); i++) {
+        const QString& text = t.callouts.at(i);
+        const double w = measure(large, text) + 2.0 * large;
+        const double y = _l.cy - 0.42 * _l.field - i * (h + 0.8 * u);
+        QPainterPath box;
+        box.addRect(QRectF(cx - w / 2.0, y - h / 2.0, w, h));
+        _plate(box);
+        if (framed) {
+            _stroke(box, _c.warning);
         }
-        const qreal modeSize = (_detail == Detail::Minimal) ? _textSize : _largeTextSize;
-        const qreal messageY = f.height - _margin - 1.44 * modeSize - 0.5 * _unit - 0.8 * size;
-        const qreal messageWidth = _textWidth(size, f.message) + 1.6 * size;
-        QPainterPath plate;
-        plate.addRect(QRectF(_cx - messageWidth / 2.0, messageY - 0.8 * size, messageWidth, 1.6 * size));
-        _plate(p, plate);
-        _text(p, _cx, messageY, size, f.message, color, Align::Center);
+        _text(cx, y, large, text, _c.warning, Align::Center);
     }
+    if (!t.message) {
+        return;
+    }
+    // As wide as it needs up to the HUD's width; raised over the corners' rows and the lines under the tapes where it
+    // would cover them
+    const Measure measurer = [this](double size, const QString& text, bool bold) { return measure(size, text, bold); };
+    const MessageFit fitted = messageFit(t.message->text, _l.W - 2.0 * (_l.margin + u), _l.text, _l.small, measurer);
+    const Rect at = lift(
+        Rect{cx - fitted.width / 2.0, _l.messageBottom - 1.6 * fitted.size, cx + fitted.width / 2.0, _l.messageBottom},
+        {_taken.leftFoot, _taken.rightFoot, _taken.speedFoot, _taken.altitudeFoot}, 0.5 * u);
+    QPainterPath plate;
+    plate.addRect(QRectF(at.left, at.top, fitted.width, at.bottom - at.top));
+    _plate(plate);
+    _text(cx, (at.top + at.bottom) / 2.0, fitted.size, fitted.text,
+          alertColor(t.message->alert, _c.symbol, _c.caution, _c.warning), Align::Center);
 }

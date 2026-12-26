@@ -59,7 +59,7 @@ Set it up under **Application Settings → Titan AI** (Claude API key required; 
 
 ### Titan HUD
 
-- **A fighter-style head-up display**: flight path marker, pitch ladder, heading, speed and altitude tapes, waypoint, home and wind, battery, and link, GPS, EKF and vibration status that stays quiet until something is off.
+- **TitanPlanner's Titan HUD**: pitch ladder and bank scale, flight path marker, heading, speed and altitude tapes with the autopilot's targets and trends, cross-track error, the waypoint and its ETA, home, the batteries, link quality, EKF and vibration in green, amber or red, whether the vehicle is ready to arm, and the autopilot's warnings. Everything turns gray, with a flashing LINK LOST, if the link is lost.
 - **Over the video** (on by default, in your choice of size and color) or **as the instrument panel**, over a synthetic horizon.
 
 ### ADS-B traffic

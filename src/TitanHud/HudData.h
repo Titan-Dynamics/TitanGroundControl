@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
@@ -11,8 +13,8 @@
 
 /// Telemetry for the Titan HUD that QGroundControl's Vehicle does not keep: the
 /// navigation controller output, ArduPilot's EKF status report and angle of attack, the heartbeat and
-/// system status flags, plus values derived from the vehicle facts (airspeed trend, turn rate, targets)
-/// and the highest-severity recent status text.
+/// system status flags and CPU load, plus values derived from the vehicle facts (airspeed trend, targets,
+/// whether the waypoint is about reached) and the highest-severity recent status text.
 class HudData : public QObject
 {
     Q_OBJECT
@@ -32,10 +34,9 @@ class HudData : public QObject
     Q_PROPERTY(bool failsafe READ failsafe NOTIFY dataChanged)              ///< heartbeat system status CRITICAL
     Q_PROPERTY(bool safetyActive READ safetyActive NOTIFY dataChanged)  ///< motor outputs disabled by the safety switch
     Q_PROPERTY(double airspeedAccel READ airspeedAccel NOTIFY dataChanged)  ///< m/s^2, smoothed
-    Q_PROPERTY(double turnRate READ turnRate NOTIFY dataChanged)            ///< deg/s from bank angle and ground speed
     Q_PROPERTY(double targetAltitude READ targetAltitude NOTIFY dataChanged)  ///< m relative, NaN when unknown
     Q_PROPERTY(double targetAirspeed READ targetAirspeed NOTIFY dataChanged)  ///< m/s, NaN when unknown
-    Q_PROPERTY(bool recentlyArmed READ recentlyArmed NOTIFY dataChanged)      ///< true for 8 s after arming
+    Q_PROPERTY(double load READ load NOTIFY dataChanged)                      ///< CPU load, %
     Q_PROPERTY(QString message READ message NOTIFY dataChanged)  ///< highest-severity status text of the last 10 s
     Q_PROPERTY(int messageSeverity READ messageSeverity NOTIFY dataChanged)  ///< MAV_SEVERITY of message
 
@@ -70,17 +71,21 @@ public:
 
     double airspeedAccel() const { return _airspeedAccel; }
 
-    double turnRate() const;
+    double load() const { return _load; }
+
     double targetAltitude() const;
     double targetAirspeed() const;
 
-    bool recentlyArmed() const { return _armedClock.isValid() && _armedClock.elapsed() < kArmedFlashMs; }
+    /// About at the waypoint: true within 1.25 of its radius, false again only past 1.5, so it does not flicker
+    bool atTarget() const { return !_targetShown; }
+
+    /// One of the autopilot's parameters, none where it has no such parameter
+    std::optional<double> parameter(const QString& name) const;
 
     QString message() const { return _message; }
 
     int messageSeverity() const { return _messageSeverity; }
 
-    static constexpr int kArmedFlashMs = 8000;
     static constexpr int kMessageExpiryMs = 10000;
     static constexpr int kMessageSeverityThreshold = 4;  ///< MAV_SEVERITY_WARNING and worse are shown
 
@@ -91,11 +96,11 @@ signals:
 private slots:
     void _handleMavlinkMessage(const mavlink_message_t& message);
     void _handleTextMessage(int sysid, int compid, int severity, const QString& text, const QString& description);
-    void _handleArmedChanged(bool armed);
     void _tick();
 
 private:
     void _resetTelemetry();
+    void _updateTarget();
 
     QPointer<Vehicle> _vehicle;
     QTimer _tickTimer;
@@ -111,11 +116,12 @@ private:
     double _sideslip = qQNaN();
     bool _failsafe = false;
     bool _safetyActive = false;
+    double _load = 0.0;
+    bool _targetShown = true;
 
     double _airspeedAccel = 0.0;
     double _lastAirspeed = qQNaN();
     QElapsedTimer _airspeedClock;
-    QElapsedTimer _armedClock;
 
     QString _message;
     int _messageSeverity = 6;
