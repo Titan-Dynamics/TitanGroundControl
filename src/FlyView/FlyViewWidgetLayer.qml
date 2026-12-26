@@ -38,6 +38,7 @@ Item {
     property real   _rightPanelWidth:       ScreenTools.defaultFontPixelWidth * 30
     property bool   _layoutSpacing:         ScreenTools.defaultFontPixelWidth
     property bool   _showSingleVehicleUI:   true
+    property var    backdrops:              []  // Titan: what is behind the widgets, topmost first, blurred under them
 
     FlyViewOccluders {
         id:         _occluders
@@ -84,6 +85,7 @@ Item {
     FlyViewBottomRightRowLayout {
         id:                 bottomRightRowLayout
         objectName:         "flyViewBottomRightRowLayout"
+        backdrops:          _root.backdrops
         anchors.bottom:     parent.bottom
         anchors.right:      parent.right
         spacing:            _layoutSpacing
@@ -185,6 +187,14 @@ Item {
 
         transitions: Transition {
             AnchorAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
+
+        // Titan: frosted glass under the strip, as under the toolbar
+        BackdropBlur {
+            anchors.fill:   parent
+            z:              -1
+            radius:         toolStrip.radius
+            backdrops:      _root.backdrops
         }
     }
 

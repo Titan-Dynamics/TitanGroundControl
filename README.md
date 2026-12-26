@@ -39,7 +39,7 @@ Set it up under **Application Settings → Titan AI** (Claude API key required; 
 - **Toolbar**: a red **Arm / Disarm** button, buttons for your ArduPilot `FLTMODE1`–`FLTMODE6` modes with short names, a messages icon with an unread-message badge, and every status indicator after the modes (GPS, battery and RC first), leaving the right end to the Titan Dynamics logo.
 - **Telemetry panel** of tiles you set up in place: any value as a number or a bar, with caution and warning levels, in the order, columns and size you choose, kept per vehicle type. Batteries add their consumption per kilometre.
 - **Guided action confirmations** in a centered popup, with **Don't show again**.
-- **Richer battery tooltip**, smooth **mouse-wheel zoom** anchored at the cursor, a **frosted-glass** toolbar, and camera controls hidden until you turn them on.
+- **Richer battery tooltip**, smooth **mouse-wheel zoom** anchored at the cursor, **frosted glass** under the toolbar, the tool strip and the telemetry panel, a video window with rounded corners and a shadow, and camera controls hidden until you turn them on.
 - **Swarms connect quietly**: no dialog to dismiss for each vehicle after the first.
 - **Flight summary on disarm**, as in TitanPlanner: after a flight of a minute and 100 m or more, its times, distances, highest point, speeds, battery used, modes and alerts, in your units. Turn it off from the dialog or **Fly View settings → Show a Flight Summary on Disarm**.
 

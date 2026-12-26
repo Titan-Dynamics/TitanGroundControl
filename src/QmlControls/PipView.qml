@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Window
 
 import QGroundControl
@@ -47,6 +48,7 @@ Item {
     property real   _iconSize:          ScreenTools.defaultFontPixelHeight * 2
     property bool   _componentComplete: false
     property real   _margin:            ScreenTools.defaultFontPixelWidth * 0.75
+    readonly property real _cornerRadius: ScreenTools.defaultFontPixelWidth / 2 // Titan: the telemetry panel's
     property bool   _isOnRight:         parent ? (x + width / 2 > parent.width / 2) : false
     property real   _prevHeight:        0
     property real   _prevParentHeight:  0
@@ -243,16 +245,43 @@ Item {
             yScale:     _root._collapsedScale + (1 - _root._collapsedScale) * _root._expansion
         }
 
+        // Titan: a shadow under the PiP
+        RectangularShadow {
+            anchors.fill:   parent
+            radius:         _root._cornerRadius
+            blur:           ScreenTools.defaultFontPixelWidth * 1.5
+            offset:         Qt.vector2d(0, ScreenTools.defaultFontPixelWidth / 4)
+            color:          Qt.rgba(0, 0, 0, 0.6)
+        }
+
+        // Titan: its content with rounded corners, as the telemetry panel's
         Item {
             id:             pipContent
             anchors.fill:   parent
             clip:           true
+            layer.enabled:  true
+            layer.effect:   MultiEffect {
+                maskEnabled:        true
+                maskSource:         pipMask
+                maskThresholdMin:   0.5
+                maskSpreadAtMin:    1.0
+            }
+        }
+
+        Rectangle {
+            id:             pipMask
+            anchors.fill:   parent
+            radius:         _root._cornerRadius
+            antialiasing:   true
+            visible:        false
+            layer.enabled:  true
         }
 
         // Dark overlay that fades in on hover for icon contrast, and out as the PiP collapses
         Rectangle {
             id:             hoverOverlay
             anchors.fill:   parent
+            radius:         _root._cornerRadius
             color:          "black"
             opacity:        _root._isExpanded && pipMouseArea.containsMouse ? 0.35 : 0.0
             visible:        !ScreenTools.isMobile

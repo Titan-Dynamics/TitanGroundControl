@@ -175,6 +175,8 @@ Item {
             pipViewRect:            _pipView.visible && _pipView.inBottomLeft ? Qt.rect(_pipView.x + _pipView.occupiedRect.x - x, _pipView.y + _pipView.occupiedRect.y - y, _pipView.occupiedRect.width, _pipView.occupiedRect.height) : Qt.rect(0, height, 0, 0)
             pipViewBottom:          _pipView.visible && _pipView.inTopLeft ? _pipView.y + _pipView.occupiedRect.y + _pipView.occupiedRect.height - y : 0
             pipInBottomRight:       _pipView.visible && _pipView.inBottomRight
+            // Titan: what is behind the widgets, topmost first, blurred under them
+            backdrops:              [map3DSplitLoader.active ? map3DSplitLoader : null, map3DLoader, _mainWindowIsMap ? _mapControl : videoControl]
             mapControl:             _mapControl
             viewer3DCameraController: viewer3DLoader.item ? viewer3DLoader.item.cameraController : null
             visible:                !QGroundControl.videoManager.fullScreen

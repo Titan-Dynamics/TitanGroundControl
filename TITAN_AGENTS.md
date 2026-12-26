@@ -31,8 +31,8 @@ rather than in `AGENTS.md` / `CLAUDE.md`, which are upstream files.
 | Short FBW mode names | `src/QmlControls/TDHelpers.qml` (singleton), used by `src/Toolbar/FlightModeIndicator.qml` |
 | Battery tooltip metrics and 0% icon fix | `src/Toolbar/BatteryIndicator.qml` |
 | Centered guided-action confirm popup with "Don't show again", kept across launches as action codes in `flyViewSettings.skippedGuidedConfirmations` and undone from Fly View settings → Guided Commands | `src/FlyView/GuidedActionConfirm.qml` (a `Popup`), `src/FlyView/GuidedActionsController.qml`, `src/QmlControls/GuidedConfirmationsReset.qml` |
-| Toolbar frosted-glass blur | `src/FlyView/FlyView.qml` |
-| Draggable / resizable PiP, which shrinks into its show button as it collapses and grows back out of it | `src/QmlControls/PipView.qml` (`pipScaler`, `_expansion`), PiP placement in `src/FlyView/FlyView.qml` |
+| Frosted-glass blur under the toolbar, the tool strip and the telemetry panel | `toolbarBlur` in `src/FlyView/FlyView.qml`; `src/QmlControls/BackdropBlur.qml` under the others, fed the widget layer's `backdrops` (FlyView's split-screen 3D map, 3D map and full-window item, topmost first) through `src/FlyView/FlyViewWidgetLayer.qml`, `FlyViewBottomRightRowLayout.qml` and `src/TitanTelemetry/TelemetryPanel.qml` |
+| Draggable / resizable PiP, which shrinks into its show button as it collapses and grows back out of it, with the telemetry panel's rounded corners and a drop shadow | `src/QmlControls/PipView.qml` (`pipScaler`, `_expansion`, the `RectangularShadow` and `pipContent`'s `pipMask`), PiP placement in `src/FlyView/FlyView.qml` |
 | Split-view Configure/Settings drawer | `src/MainWindow/MainWindow.qml` (`_splitExpanded`, persisted in `flyViewSettings.toolDrawerFullWidth`) |
 | Settings / Vehicle Config sidebar and parameter editor polish, settings pages no wider than the view | `src/QmlControls/AppSettings.qml`, `src/AppSettings/SettingsPage.qml`, `src/Vehicle/VehicleSetup/VehicleConfigView.qml`, `src/QmlControls/ParameterEditor.qml` |
 | Inline searchable sections for hand-coded settings pages; generated groups hide when all their controls are hidden | `tools/generators/settings_qml/emit.py` (`_group_auto_vis` counts each control's `showWhen`), `model.py` (`"sections"` key in `SettingsPages.json`) |
@@ -361,10 +361,10 @@ These differ from upstream on purpose. Do not "fix" them back when merging:
    (e.g. `QGC_MACOS_UNIVERSAL_BUILD` defaulting to OFF). Re-check the fork hooks inside upstream files:
    `FlyView.qml` (`map3DViewComponent`, `map3DLoader` and `map3DSplitLoader` in `mapHolder`, `_map3DSplitWidth` on
    the full-window items' right margins, `_mapViewportRect`, `_map3DCoversMap` on both 2D map engines, the PiP's
-   `inTopLeft` / `inBottomRight` and `onPipClicked`), `PipView.qml` (`pipClicked`, the collapse animation's
-   `pipScaler` and `_expansion`),
-   `FlyViewBottomRightRowLayout.qml` (`TelemetryPanel`), `FlyViewWidgetLayer.qml` (map scale and GeoMap controls,
-   the tool strip and bottom-right row corner states), `MainStatusIndicator.qml` (messages buttons on the left),
+   `inTopLeft` / `inBottomRight` and `onPipClicked`, the widget layer's `backdrops`), `PipView.qml` (`pipClicked`,
+   the collapse animation's `pipScaler` and `_expansion`, the rounded corners and shadow),
+   `FlyViewBottomRightRowLayout.qml` (`TelemetryPanel`, `backdrops`), `FlyViewWidgetLayer.qml` (map scale and GeoMap
+   controls, the tool strip and bottom-right row corner states, `backdrops` and the tool strip's `BackdropBlur`), `MainStatusIndicator.qml` (messages buttons on the left),
    `FlyViewToolBar.qml` (`_indicators` in place of upstream's `FlyViewToolBarIndicators.qml`: carry over upstream's
    changes to that file), `HelpSettings.qml` (`TitanHelpSection`),
    `VideoSettings.*` (`refreshVideoSources`, `_setVideoSourceList`, `UsbCameraDevices::changed`), `UVCReceiver.cc`

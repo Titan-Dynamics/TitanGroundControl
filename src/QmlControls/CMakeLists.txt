@@ -103,6 +103,7 @@ qt_add_qml_module(QGroundControlControlsModule
         APMSubMotorDisplay.qml
         AutotuneUI.qml
         AxisMonitor.qml
+        BackdropBlur.qml
         CameraTriggerIcon.qml
         ClickableColor.qml
         ConfigButton.qml

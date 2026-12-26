@@ -15,6 +15,7 @@ Item {
     implicitHeight: content.height + _margin * 2
 
     property real extraWidth: 0     ///< Extra width for the background, to run on under the instrument panel
+    property var  backdrops:  []    ///< What is behind the panel, topmost first, blurred under it as under the toolbar
     property bool editing:    false
 
     readonly property real _margin:         ScreenTools.defaultFontPixelWidth * 0.75
@@ -37,6 +38,13 @@ Item {
     TextMetrics { id: valueMetrics; font.pointSize: root._valuePointSize; font.weight: Font.DemiBold; text: "00:00:00" }
     TextMetrics { id: unitsMetrics; font.pointSize: ScreenTools.smallFontPointSize; text: "km/h" }
     TextMetrics { id: labelMetrics; font.pointSize: ScreenTools.smallFontPointSize; text: "Alt" }
+
+    BackdropBlur {
+        width:      root.width + root.extraWidth
+        height:     root.height
+        radius:     ScreenTools.defaultFontPixelWidth / 2
+        backdrops:  root.backdrops
+    }
 
     Rectangle {
         width:      root.width + root.extraWidth
